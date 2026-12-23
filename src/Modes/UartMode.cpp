@@ -350,33 +350,11 @@ static void cmdWrite() {
     String line = CommandLine::readInput();
     if (CommandLine::isAbortCommand(line)) return;
 
-    int count = 0;
+    uint8_t bytes[128];
     int invalid = 0;
-    int start = 0;
-    while (start < (int)line.length()) {
-      while (start < (int)line.length() && line[start] == ' ') start++;
-      if (start >= (int)line.length()) break;
-      int end = start;
-      while (end < (int)line.length() && line[end] != ' ') end++;
-      String byteStr = line.substring(start, end);
-      byteStr.trim();
-      if (byteStr.startsWith("0x") || byteStr.startsWith("0X")) {
-        byteStr = byteStr.substring(2);
-      }
-      bool ok = byteStr.length() > 0 && byteStr.length() <= 2;
-      for (int i = 0; ok && i < (int)byteStr.length(); i++) {
-        if (!isHexadecimalDigit(byteStr[i])) ok = false;
-      }
-      if (ok) {
-        long val = strtol(byteStr.c_str(), nullptr, 16);
-        UartBus.write((uint8_t)(val & 0xFF));
-        count++;
-      } else {
-        Serial.print(F("Skipping invalid hex token: "));
-        Serial.println(byteStr);
-        invalid++;
-      }
-      start = end;
+    int count = CommandLine::parseHexBytes(line, bytes, sizeof(bytes), invalid);
+    for (int i = 0; i < count; i++) {
+      UartBus.write(bytes[i]);
     }
     Serial.print(F("Sent "));
     Serial.print(count);

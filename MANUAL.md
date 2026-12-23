@@ -12,15 +12,16 @@ Nexus uses a layered prompt that reflects where you are:
 nexus>              global — no mode active
 nexus/dio>          inside a mode
 nexus/i2c>          inside a mode
+nexus/spi/flash>    inside a chip shell
 ```
 
 **Global commands** — available everywhere:
 
 | Command       | Description                          |
 |----------------|---------------------------------------|
-| `mode <name>`  | Switch to a mode (`dio`, `i2c`, `uart`, `spi`, `adc`, `sys`) |
+| `mode <name>`  | Switch to a mode (`dio`, `i2c`, `uart`, `spi`, `adc`, `logic`, `sys`) |
 | `help`         | Show help for the current context     |
-| `exit`         | Go back one level (mode → global)     |
+| `exit`         | Go back one level (shell → mode → global) |
 
 Most interactive prompts inside a submode also accept `exit`, `cancel`, or `abort` to back out without completing the action.
 
@@ -69,6 +70,9 @@ Tools for scanning, reading, and debugging I2C devices and buses.
 | `monitor`  | Poll a register and print only when its value changes |
 | `recover`  | Toggle SCL to free a bus stuck with SDA held low    |
 | `sniff`    | Passively monitor traffic between two other devices on the bus |
+| `eeprom`   | Enter 24Cxx I2C EEPROM shell (`nexus/i2c/eeprom>`) |
+
+**I2C EEPROM shell (`eeprom`)**: `addr`, `read` (1–256 bytes, 16-bit address), `write` (hex bytes with `y/n` confirm), `dump` (256-byte hex + ASCII grid), `exit`.
 
 `config` applies settings for the current session only — use `save` to persist them across reboots.
 
@@ -109,6 +113,9 @@ Tools for configuring, transferring data on, and observing an SPI bus.
 | `read`     | Read 1–256 bytes using a configurable dummy byte (hex + ASCII) |
 | `write`    | Write hex bytes out on SPI                           |
 | `sniff`    | Passively monitor traffic on the SPI bus             |
+| `flash`    | Enter SPI NOR flash shell (`nexus/spi/flash>`)       |
+
+**SPI NOR flash shell (`flash`)**: `id` (JEDEC `0x9F`), `status` (`SR1`/`SR2`), `read` (1–256 bytes, 24-bit address), `write` (hex bytes with `y/n` confirm), `erase` (4 KB sector `0x20` with `y/n` confirm), `exit`.
 
 `config` and `mode` apply for the current session only — use `save` to persist them across reboots.
 
@@ -127,6 +134,20 @@ Analog voltage probing for quick rail/sensor checks.
 | `scan`    | Read all ADC-capable pins on the current board         |
 
 `monitor` runs continuously and stops on any keypress.
+
+---
+
+## LOGIC Mode
+
+Lightweight triggered digital capture (1–4 channels, up to 1024 samples, 100 Hz – 100 kHz).
+
+| Submode   | Description                                            |
+|-----------|--------------------------------------------------------|
+| `config`  | Set channels, sample count, sample rate, trigger (`NONE`/`RISING`/`FALLING`/`HIGH`/`LOW`), and timeout |
+| `status`  | Show current capture configuration and last sample count |
+| `capture` | Wait for trigger (any key aborts) and capture samples  |
+| `dump`    | Print compact ASCII waveform (`#` / `_`) per channel   |
+| `csv`     | Export capture as `time_us,CH0,...` CSV (sigrok/PulseView friendly) |
 
 ---
 

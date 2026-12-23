@@ -14,6 +14,7 @@ static int currentSpiMode = 0;
 static bool currentMsbFirst = true;
 
 using CommandLine::printHexByte;
+using CommandLine::parseHexBytes;
 
 static uint8_t spiModeConst(int mode) {
   switch (mode) {
@@ -26,36 +27,6 @@ static uint8_t spiModeConst(int mode) {
 
 static SPISettings getSpiSettings() {
   return SPISettings(currentClockSpeed, currentMsbFirst ? MSBFIRST : LSBFIRST, spiModeConst(currentSpiMode));
-}
-
-static int parseHexBytes(const String& line, uint8_t* out, size_t maxLen, int& invalid) {
-  int count = 0;
-  invalid = 0;
-  int start = 0;
-  while (start < (int)line.length()) {
-    while (start < (int)line.length() && line[start] == ' ') start++;
-    if (start >= (int)line.length()) break;
-    int end = start;
-    while (end < (int)line.length() && line[end] != ' ') end++;
-    String byteStr = line.substring(start, end);
-    byteStr.trim();
-    if (byteStr.startsWith("0x") || byteStr.startsWith("0X")) {
-      byteStr = byteStr.substring(2);
-    }
-    bool ok = byteStr.length() > 0 && byteStr.length() <= 2;
-    for (int i = 0; ok && i < (int)byteStr.length(); i++) {
-      if (!isHexadecimalDigit(byteStr[i])) ok = false;
-    }
-    if (ok && (size_t)count < maxLen) {
-      out[count++] = (uint8_t)(strtol(byteStr.c_str(), nullptr, 16) & 0xFF);
-    } else if (!ok) {
-      Serial.print(F("Skipping invalid hex token: "));
-      Serial.println(byteStr);
-      invalid++;
-    }
-    start = end;
-  }
-  return count;
 }
 
 void SpiMode::printConfig() {
@@ -403,6 +374,219 @@ static void cmdSniff() {
   PlatformHal::spiBegin(currentSck, currentMiso, currentMosi, currentCs);
 }
 
+static bool flashConfirm(const char* prompt) {
+  Serial.print(prompt);
+  Serial.print(F(" (y/n): "));
+  CommandLine::flushSerialInput();
+  while (true) {
+    while (!Serial.available()) { delay(10); }
+    char c = Serial.read();
+    if (c == 'y' || c == 'Y') { Serial.println('y'); return true; }
+    if (c == 'n' || c == 'N' || c == 'e' || c == 'E') { Serial.println(c); return false; }
+  }
+}
+
+static uint8_t flashReadStatus(uint8_t cmd) {
+  SPI.beginTransaction(getSpiSettings());
+  pinMode(currentCs, OUTPUT);
+  digitalWrite(currentCs, LOW);
+  SPI.transfer(cmd);
+  uint8_t sr = SPI.transfer(0x00);
+  digitalWrite(currentCs, HIGH);
+  SPI.endTransaction();
+  return sr;
+}
+
+static bool flashWaitReady(uint32_t timeoutMs) {
+  unsigned long start = millis();
+  while (millis() - start < timeoutMs) {
+    if ((flashReadStatus(0x05) & 0x01) == 0) return true;
+    delay(1);
+  }
+  Serial.println(F("Error: flash BUSY timeout."));
+  return false;
+}
+
+static void flashWriteEnable() {
+  SPI.beginTransaction(getSpiSettings());
+  pinMode(currentCs, OUTPUT);
+  digitalWrite(currentCs, LOW);
+  SPI.transfer(0x06);
+  digitalWrite(currentCs, HIGH);
+  SPI.endTransaction();
+}
+
+static void printFlashHelp() {
+  Serial.println(F("╔══════════════╦════════════════════════════════════╗"));
+  Serial.println(F("║        NEXUS - SPI FLASH SHELL                    ║"));
+  Serial.println(F("╠══════════════╬════════════════════════════════════╣"));
+  Serial.println(F("║ id           ║ Read JEDEC ID (0x9F)               ║"));
+  Serial.println(F("║ status       ║ Read SR1/SR2 status registers      ║"));
+  Serial.println(F("║ read         ║ Read 1-256 bytes at 24-bit addr    ║"));
+  Serial.println(F("║ write        ║ Write hex bytes at 24-bit addr     ║"));
+  Serial.println(F("║ erase        ║ Erase 4 KB sector (0x20)           ║"));
+  Serial.println(F("║ exit         ║ Return to SPI mode                 ║"));
+  Serial.println(F("╚══════════════╩════════════════════════════════════╝"));
+}
+
+static void flashCmdId() {
+  SPI.beginTransaction(getSpiSettings());
+  pinMode(currentCs, OUTPUT);
+  digitalWrite(currentCs, LOW);
+  SPI.transfer(0x9F);
+  uint8_t mfr = SPI.transfer(0x00);
+  uint8_t type = SPI.transfer(0x00);
+  uint8_t cap = SPI.transfer(0x00);
+  digitalWrite(currentCs, HIGH);
+  SPI.endTransaction();
+
+  Serial.print(F("JEDEC ID: 0x"));
+  printHexByte(mfr);
+  Serial.print(F(" 0x"));
+  printHexByte(type);
+  Serial.print(F(" 0x"));
+  printHexByte(cap);
+  Serial.print(F("  ("));
+  if (mfr == 0xEF) Serial.print(F("Winbond"));
+  else if (mfr == 0xC2) Serial.print(F("Macronix"));
+  else if (mfr == 0xC8) Serial.print(F("GigaDevice"));
+  else if (mfr == 0x20) Serial.print(F("Micron"));
+  else if (mfr == 0x00 || mfr == 0xFF) Serial.print(F("No chip / floating MISO"));
+  else Serial.print(F("Unknown vendor"));
+  if (cap >= 0x10 && cap <= 0x1A) {
+    Serial.print(F(", "));
+    Serial.print((1UL << (cap - 10)));
+    Serial.print(F(" KB"));
+  }
+  Serial.println(')');
+}
+
+static void flashCmdStatus() {
+  uint8_t sr1 = flashReadStatus(0x05);
+  uint8_t sr2 = flashReadStatus(0x35);
+  Serial.print(F("SR1=0x"));
+  printHexByte(sr1);
+  Serial.print(F(" (BUSY="));
+  Serial.print((sr1 & 0x01) ? 1 : 0);
+  Serial.print(F(", WEL="));
+  Serial.print((sr1 & 0x02) ? 1 : 0);
+  Serial.print(F(")  SR2=0x"));
+  printHexByte(sr2);
+  Serial.println();
+}
+
+static void flashCmdRead() {
+  Serial.print(F("24-bit address (hex, e.g. 0x000000): "));
+  int addr = CommandLine::readHexRange(0xFFFFFF, "Enter hex (0x000000-0xFFFFFF): ");
+  if (addr == -1) return;
+
+  Serial.print(F("Length (1-256): "));
+  int len = CommandLine::readInt(1, 256);
+  if (len == -1) return;
+
+  static uint8_t buf[256];
+  SPI.beginTransaction(getSpiSettings());
+  pinMode(currentCs, OUTPUT);
+  digitalWrite(currentCs, LOW);
+  SPI.transfer(0x03);
+  SPI.transfer((addr >> 16) & 0xFF);
+  SPI.transfer((addr >> 8) & 0xFF);
+  SPI.transfer(addr & 0xFF);
+  for (int i = 0; i < len; i++) {
+    buf[i] = SPI.transfer(0x00);
+  }
+  digitalWrite(currentCs, HIGH);
+  SPI.endTransaction();
+
+  for (int i = 0; i < len; i += 16) {
+    uint32_t a = (uint32_t)(addr + i);
+    printHexByte((a >> 16) & 0xFF);
+    printHexByte((a >> 8) & 0xFF);
+    printHexByte(a & 0xFF);
+    Serial.print(F(": "));
+    for (int j = 0; j < 16; j++) {
+      if (i + j < len) { printHexByte(buf[i + j]); Serial.print(' '); }
+      else Serial.print(F("   "));
+      if (j == 7) Serial.print(' ');
+    }
+    Serial.print(' ');
+    for (int j = 0; j < 16 && i + j < len; j++) {
+      uint8_t b = buf[i + j];
+      Serial.print((b >= 32 && b <= 126) ? (char)b : '.');
+    }
+    Serial.println();
+  }
+}
+
+static void flashCmdWrite() {
+  Serial.print(F("24-bit address (hex): "));
+  int addr = CommandLine::readHexRange(0xFFFFFF, "Enter hex (0x000000-0xFFFFFF): ");
+  if (addr == -1) return;
+
+  Serial.print(F("Hex bytes (space-separated, max 128): "));
+  String line = CommandLine::readInput();
+  if (CommandLine::isAbortCommand(line)) return;
+
+  uint8_t data[128];
+  int invalid = 0;
+  int count = parseHexBytes(line, data, sizeof(data), invalid);
+  if (count == 0) { Serial.println(F("No valid bytes.")); return; }
+  if (!flashConfirm("Program flash bytes (must be pre-erased)?")) return;
+
+  flashWriteEnable();
+  SPI.beginTransaction(getSpiSettings());
+  pinMode(currentCs, OUTPUT);
+  digitalWrite(currentCs, LOW);
+  SPI.transfer(0x02);
+  SPI.transfer((addr >> 16) & 0xFF);
+  SPI.transfer((addr >> 8) & 0xFF);
+  SPI.transfer(addr & 0xFF);
+  for (int i = 0; i < count; i++) SPI.transfer(data[i]);
+  digitalWrite(currentCs, HIGH);
+  SPI.endTransaction();
+
+  if (flashWaitReady(2000)) {
+    Serial.print(F("Programmed "));
+    Serial.print(count);
+    Serial.println(F(" byte(s)."));
+  }
+}
+
+static void flashCmdErase() {
+  Serial.print(F("24-bit sector address (4 KB aligned hex): "));
+  int addr = CommandLine::readHexRange(0xFFFFFF, "Enter hex (0x000000-0xFFFFFF): ");
+  if (addr == -1) return;
+  if (!flashConfirm("Erase 4 KB sector?")) return;
+
+  flashWriteEnable();
+  SPI.beginTransaction(getSpiSettings());
+  pinMode(currentCs, OUTPUT);
+  digitalWrite(currentCs, LOW);
+  SPI.transfer(0x20);
+  SPI.transfer((addr >> 16) & 0xFF);
+  SPI.transfer((addr >> 8) & 0xFF);
+  SPI.transfer(addr & 0xFF);
+  digitalWrite(currentCs, HIGH);
+  SPI.endTransaction();
+
+  if (flashWaitReady(3000)) {
+    Serial.println(F("Sector erased."));
+  }
+}
+
+static void handleFlashShell(const String& command) {
+  if (command == "help") printFlashHelp();
+  else if (command == "id") flashCmdId();
+  else if (command == "status") flashCmdStatus();
+  else if (command == "read") flashCmdRead();
+  else if (command == "write") flashCmdWrite();
+  else if (command == "erase") flashCmdErase();
+  else {
+    Serial.print(F("[SPI/FLASH] Unknown command: "));
+    Serial.println(command);
+  }
+}
+
 static void printSpiHelp() {
   Serial.println(F("╔══════════════╦════════════════════════════════════╗"));
   Serial.println(F("║           NEXUS - SPI                             ║"));
@@ -414,6 +598,7 @@ static void printSpiHelp() {
   Serial.println(F("║ read         ║ Read bytes with dummy clock-out    ║"));
   Serial.println(F("║ write        ║ Write hex bytes to SPI             ║"));
   Serial.println(F("║ sniff        ║ Sniff SPI bus traffic              ║"));
+  Serial.println(F("║ flash        ║ Enter SPI NOR flash shell          ║"));
   Serial.println(F("╚══════════════╩════════════════════════════════════╝"));
 }
 
@@ -443,6 +628,11 @@ void SpiMode::handle(const String& cmd) {
   String command = cmd;
   command.trim();
 
+  if (CommandLine::currentShell == "flash") {
+    handleFlashShell(command);
+    return;
+  }
+
   if (command == "help") {
     printSpiHelp();
   } else if (command == "config") {
@@ -459,6 +649,9 @@ void SpiMode::handle(const String& cmd) {
     cmdWrite();
   } else if (command == "sniff") {
     cmdSniff();
+  } else if (command == "flash") {
+    CommandLine::currentShell = "flash";
+    printFlashHelp();
   } else {
     String upper = command;
     upper.toUpperCase();

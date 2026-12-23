@@ -507,6 +507,156 @@ static void cmdSniff() {
   PlatformHal::i2cBegin(currentSda, currentScl, currentSpeed);
 }
 
+static uint8_t eepromAddr = 0x50;
+
+static void printEepromHelp() {
+  Serial.println(F("╔══════════════╦════════════════════════════════════╗"));
+  Serial.println(F("║       NEXUS - I2C EEPROM SHELL                    ║"));
+  Serial.println(F("╠══════════════╬════════════════════════════════════╣"));
+  Serial.println(F("║ addr         ║ Set EEPROM I2C address (def 0x50)  ║"));
+  Serial.println(F("║ read         ║ Read 1-256 bytes at 16-bit addr    ║"));
+  Serial.println(F("║ write        ║ Write hex bytes at 16-bit addr     ║"));
+  Serial.println(F("║ dump         ║ Dump 256 bytes (hex + ASCII grid)  ║"));
+  Serial.println(F("║ exit         ║ Return to I2C mode                 ║"));
+  Serial.println(F("╚══════════════╩════════════════════════════════════╝"));
+}
+
+static bool eepromReadBlock(uint16_t memAddr, uint8_t* out, int len) {
+  int pos = 0;
+  while (pos < len) {
+    int chunk = len - pos;
+    if (chunk > 32) chunk = 32;
+    uint16_t cur = memAddr + pos;
+    Wire.beginTransmission(eepromAddr);
+    Wire.write((cur >> 8) & 0xFF);
+    Wire.write(cur & 0xFF);
+    uint8_t err = Wire.endTransmission(false);
+    if (err != 0) {
+      Serial.print(F("I2C error: "));
+      Serial.println(err);
+      return false;
+    }
+    uint8_t got = Wire.requestFrom(eepromAddr, (uint8_t)chunk);
+    for (uint8_t i = 0; i < got && pos < len; i++) {
+      out[pos++] = Wire.available() ? Wire.read() : 0xFF;
+    }
+    if (got < chunk) return false;
+  }
+  return true;
+}
+
+static void printHexGrid(uint16_t baseAddr, const uint8_t* buf, int len) {
+  for (int i = 0; i < len; i += 16) {
+    uint16_t a = baseAddr + i;
+    printHexByte((a >> 8) & 0xFF);
+    printHexByte(a & 0xFF);
+    Serial.print(F(": "));
+    for (int j = 0; j < 16; j++) {
+      if (i + j < len) { printHexByte(buf[i + j]); Serial.print(' '); }
+      else Serial.print(F("   "));
+      if (j == 7) Serial.print(' ');
+    }
+    Serial.print(' ');
+    for (int j = 0; j < 16 && i + j < len; j++) {
+      uint8_t b = buf[i + j];
+      Serial.print((b >= 32 && b <= 126) ? (char)b : '.');
+    }
+    Serial.println();
+  }
+}
+
+static void eepromCmdAddr() {
+  Serial.print(F("EEPROM I2C address (current 0x"));
+  printHexByte(eepromAddr);
+  Serial.print(F("): "));
+  int a = readHex8();
+  if (a == -1) return;
+  eepromAddr = (uint8_t)a;
+  Serial.print(F("Target EEPROM set to 0x"));
+  printHexByte(eepromAddr);
+  Serial.println();
+}
+
+static void eepromCmdRead() {
+  Serial.print(F("16-bit memory address (hex, e.g. 0x0000): "));
+  int addr = CommandLine::readHexRange(0xFFFF, "Enter hex (0x0000-0xFFFF): ");
+  if (addr == -1) return;
+  Serial.print(F("Length (1-256): "));
+  int len = CommandLine::readInt(1, 256);
+  if (len == -1) return;
+
+  static uint8_t buf[256];
+  if (eepromReadBlock((uint16_t)addr, buf, len)) {
+    printHexGrid((uint16_t)addr, buf, len);
+  }
+}
+
+static void eepromCmdDump() {
+  Serial.print(F("16-bit base address (hex, e.g. 0x0000): "));
+  int addr = CommandLine::readHexRange(0xFFFF, "Enter hex (0x0000-0xFFFF): ");
+  if (addr == -1) return;
+
+  static uint8_t buf[256];
+  if (eepromReadBlock((uint16_t)addr, buf, 256)) {
+    printHexGrid((uint16_t)addr, buf, 256);
+  }
+}
+
+static void eepromCmdWrite() {
+  Serial.print(F("16-bit memory address (hex): "));
+  int addr = CommandLine::readHexRange(0xFFFF, "Enter hex (0x0000-0xFFFF): ");
+  if (addr == -1) return;
+  Serial.print(F("Hex bytes (space-separated, max 32): "));
+  String line = CommandLine::readInput();
+  if (CommandLine::isAbortCommand(line)) return;
+
+  uint8_t data[32];
+  int invalid = 0;
+  int count = CommandLine::parseHexBytes(line, data, sizeof(data), invalid);
+  if (count == 0) { Serial.println(F("No valid bytes.")); return; }
+
+  Serial.print(F("Write to EEPROM 0x"));
+  printHexByte(eepromAddr);
+  Serial.print(F("? (y/n): "));
+  CommandLine::flushSerialInput();
+  while (true) {
+    while (!Serial.available()) { delay(10); }
+    char c = Serial.read();
+    if (c == 'y' || c == 'Y') { Serial.println('y'); break; }
+    if (c == 'n' || c == 'N' || c == 'e' || c == 'E') { Serial.println(c); return; }
+  }
+
+  for (int i = 0; i < count; i++) {
+    uint16_t cur = (uint16_t)(addr + i);
+    Wire.beginTransmission(eepromAddr);
+    Wire.write((cur >> 8) & 0xFF);
+    Wire.write(cur & 0xFF);
+    Wire.write(data[i]);
+    uint8_t err = Wire.endTransmission();
+    if (err != 0) {
+      Serial.print(F("I2C write error: "));
+      Serial.println(err);
+      return;
+    }
+    delay(5);
+  }
+  Serial.print(F("Wrote "));
+  Serial.print(count);
+  Serial.println(F(" byte(s)."));
+}
+
+static void handleEepromShell(const String& command) {
+  if (command == "help") printEepromHelp();
+  else if (command == "addr") eepromCmdAddr();
+  else if (command == "read") eepromCmdRead();
+  else if (command == "write") eepromCmdWrite();
+  else if (command == "dump") eepromCmdDump();
+  else {
+    Serial.print(F("[I2C/EEPROM] Unknown command: "));
+    Serial.println(command);
+  }
+}
+
 static void printI2cHelp() {
   Serial.println(F("╔══════════════╦════════════════════════════════════╗"));
   Serial.println(F("║           NEXUS - I2C                             ║"));
@@ -520,6 +670,7 @@ static void printI2cHelp() {
   Serial.println(F("║ monitor      ║ Monitor register for changes       ║"));
   Serial.println(F("║ recover      ║ Recover stuck I2C bus              ║"));
   Serial.println(F("║ sniff        ║ Sniff I2C bus traffic              ║"));
+  Serial.println(F("║ eeprom       ║ Enter 24Cxx EEPROM shell           ║"));
   Serial.println(F("╚══════════════╩════════════════════════════════════╝"));
 }
 
@@ -553,6 +704,11 @@ void I2cMode::handle(const String& cmd) {
   String command = cmd;
   command.trim();
 
+  if (CommandLine::currentShell == "eeprom") {
+    handleEepromShell(command);
+    return;
+  }
+
   if (command == "help") {
     printI2cHelp();
   } else if (command == "scan") {
@@ -573,6 +729,9 @@ void I2cMode::handle(const String& cmd) {
     cmdRecover();
   } else if (command == "sniff") {
     cmdSniff();
+  } else if (command == "eeprom") {
+    CommandLine::currentShell = "eeprom";
+    printEepromHelp();
   } else {
     String upper = command;
     upper.toUpperCase();

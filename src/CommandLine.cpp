@@ -6,8 +6,10 @@
 #include "Modes/UartMode.h"
 #include "Modes/AdcMode.h"
 #include "Modes/SysMode.h"
+#include "Modes/LogicMode.h"
 
 String CommandLine::currentMode = "";
+String CommandLine::currentShell = "";
 
 static String inputBuffer;
 static unsigned long inputStartTime = 0;
@@ -16,6 +18,56 @@ static const size_t MAX_INPUT_LEN = 256;
 void CommandLine::printHexByte(uint8_t b) {
   if (b < 0x10) Serial.print('0');
   Serial.print(b, HEX);
+}
+
+int CommandLine::parseHexBytes(const String& line, uint8_t* out, size_t maxLen, int& invalid) {
+  int count = 0;
+  invalid = 0;
+  int start = 0;
+  while (start < (int)line.length()) {
+    while (start < (int)line.length() && line[start] == ' ') start++;
+    if (start >= (int)line.length()) break;
+    int end = start;
+    while (end < (int)line.length() && line[end] != ' ') end++;
+    String byteStr = line.substring(start, end);
+    byteStr.trim();
+    if (byteStr.startsWith("0x") || byteStr.startsWith("0X")) {
+      byteStr = byteStr.substring(2);
+    }
+    bool ok = byteStr.length() > 0 && byteStr.length() <= 2;
+    for (int i = 0; ok && i < (int)byteStr.length(); i++) {
+      if (!isHexadecimalDigit(byteStr[i])) ok = false;
+    }
+    if (ok && (size_t)count < maxLen) {
+      out[count++] = (uint8_t)(strtol(byteStr.c_str(), nullptr, 16) & 0xFF);
+    } else if (!ok) {
+      Serial.print(F("Skipping invalid hex token: "));
+      Serial.println(byteStr);
+      invalid++;
+    }
+    start = end;
+  }
+  return count;
+}
+
+int CommandLine::readHexRange(int maxVal, const char* promptErr) {
+  while (true) {
+    String line = readInput();
+    if (isAbortCommand(line)) return -1;
+    line.trim();
+    if (line.startsWith("0x") || line.startsWith("0X")) {
+      line = line.substring(2);
+    }
+    bool ok = line.length() > 0 && line.length() <= 6;
+    for (int i = 0; ok && i < (int)line.length(); i++) {
+      if (!isHexadecimalDigit(line[i])) ok = false;
+    }
+    if (ok) {
+      long val = strtol(line.c_str(), nullptr, 16);
+      if (val >= 0 && val <= maxVal) return (int)val;
+    }
+    Serial.print(promptErr);
+  }
 }
 
 void CommandLine::flushSerialInput() {
@@ -92,6 +144,10 @@ static void printPrompt() {
   if (CommandLine::currentMode.length() > 0) {
     Serial.print(F("nexus/"));
     Serial.print(CommandLine::currentMode);
+    if (CommandLine::currentShell.length() > 0) {
+      Serial.print('/');
+      Serial.print(CommandLine::currentShell);
+    }
     Serial.print(F("> "));
   } else {
     Serial.print(F("nexus> "));
@@ -103,10 +159,11 @@ static void printGlobalHelp() {
   Serial.println(F("║            NEXUS - GLOBAL                    ║"));
   Serial.println(F("╠══════════════╬═══════════════════════════════╣"));
   Serial.println(F("║ uart         ║ UART protocol tools           ║"));
-  Serial.println(F("║ i2c          ║ I2C protocol tools            ║"));
-  Serial.println(F("║ spi          ║ SPI protocol tools            ║"));
+  Serial.println(F("║ i2c          ║ I2C protocol tools (+eeprom)  ║"));
+  Serial.println(F("║ spi          ║ SPI protocol tools (+flash)   ║"));
   Serial.println(F("║ dio          ║ Digital I/O tools             ║"));
   Serial.println(F("║ adc          ║ Analog input (ADC) tools      ║"));
+  Serial.println(F("║ logic        ║ Triggered logic capture       ║"));
   Serial.println(F("║ sys          ║ System info & config tools    ║"));
   Serial.println(F("╚══════════════╩═══════════════════════════════╝"));
   Serial.println(F("Type: mode <name>  (e.g. mode dio)"));
@@ -114,7 +171,7 @@ static void printGlobalHelp() {
 
 static bool isValidMode(const String& name) {
   return name == "uart" || name == "i2c" || name == "spi" ||
-         name == "dio" || name == "adc" || name == "sys";
+         name == "dio" || name == "adc" || name == "logic" || name == "sys";
 }
 
 static bool dispatchToMode(const String& mode, const String& cmd) {
@@ -123,6 +180,7 @@ static bool dispatchToMode(const String& mode, const String& cmd) {
   if (mode == "spi") { SpiMode::handle(cmd); return true; }
   if (mode == "uart") { UartMode::handle(cmd); return true; }
   if (mode == "adc") { AdcMode::handle(cmd); return true; }
+  if (mode == "logic") { LogicMode::handle(cmd); return true; }
   if (mode == "sys") { SysMode::handle(cmd); return true; }
   return false;
 }
@@ -139,7 +197,9 @@ static void dispatchCommand(const String& cmd) {
       printGlobalHelp();
     }
   } else if (command == "exit") {
-    if (CommandLine::currentMode.length() > 0) {
+    if (CommandLine::currentShell.length() > 0) {
+      CommandLine::currentShell = "";
+    } else if (CommandLine::currentMode.length() > 0) {
       CommandLine::currentMode = "";
     } else {
       Serial.println(F("Already at root. Use Ctrl+C to exit the serial monitor."));
@@ -151,10 +211,11 @@ static void dispatchCommand(const String& cmd) {
       args.toLowerCase();
       if (isValidMode(args)) {
         CommandLine::currentMode = args;
+        CommandLine::currentShell = "";
       } else {
         Serial.print(F("Invalid mode: "));
         Serial.print(args);
-        Serial.println(F(". Valid modes: uart, i2c, spi, dio, adc, sys"));
+        Serial.println(F(". Valid modes: uart, i2c, spi, dio, adc, logic, sys"));
       }
     }
   } else if (CommandLine::currentMode == "sys" && command == "config" && args.equalsIgnoreCase("reset")) {
