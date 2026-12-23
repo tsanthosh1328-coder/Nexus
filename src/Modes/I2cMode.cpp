@@ -1,10 +1,9 @@
 #include <Arduino.h>
 #include <Wire.h>
-#include <Preferences.h>
 #include "I2cMode.h"
 #include "../config.h"
 #include "../CommandLine.h"
-#include "../PinUtils.h"
+#include "../Platform/PlatformHal.h"
 
 static int currentSda = PIN_I2C_SDA;
 static int currentScl = PIN_I2C_SCL;
@@ -118,53 +117,47 @@ static void cmdScan() {
 }
 
 static void cmdConfig() {
-  Serial.print("SDA pin (current GPIO");
-  Serial.print(currentSda);
-  Serial.print("): ");
-  int sda = PinUtils::readValidPin(true);
-  if (sda == -1 || !PinUtils::confirmRestrictedPin(sda)) return;
+  Serial.print(F("SDA pin (current "));
+  Serial.print(PlatformHal::pinName(currentSda));
+  Serial.print(F("): "));
+  int sda = PlatformHal::readPin(true);
+  if (sda == -1) return;
 
-  Serial.print("SCL pin (current GPIO");
-  Serial.print(currentScl);
-  Serial.print("): ");
-  int scl = PinUtils::readValidPin(true);
-  if (scl == -1 || !PinUtils::confirmRestrictedPin(scl)) return;
-  if (sda == scl) {
-    Serial.println(F("Error: SDA and SCL must be different pins."));
+  Serial.print(F("SCL pin (current "));
+  Serial.print(PlatformHal::pinName(currentScl));
+  Serial.print(F("): "));
+  int scl = PlatformHal::readPin(true);
+  if (scl == -1) return;
+  if (!PlatformHal::isValidI2cPins(sda, scl)) {
     return;
   }
 
-  Serial.print("Clock speed (current ");
+  Serial.print(F("Clock speed (current "));
   Serial.print(currentSpeed);
-  Serial.println(")");
+  Serial.println(F(")"));
   int speed = readSpeed();
   if (speed == -1) return;
 
   currentSda = sda;
   currentScl = scl;
   currentSpeed = speed;
-  Wire.end();
-  Wire.begin(currentSda, currentScl, currentSpeed);
+  PlatformHal::i2cBegin(currentSda, currentScl, currentSpeed);
 
-  Serial.print(F("Config applied for this session. Type 'save' to make it permanent.\nSDA=GPIO"));
-  Serial.print(currentSda);
-  Serial.print(F(", SCL=GPIO"));
-  Serial.print(currentScl);
+  Serial.print(F("Config applied for this session. Type 'save' to make it permanent.\nSDA="));
+  Serial.print(PlatformHal::pinName(currentSda));
+  Serial.print(F(", SCL="));
+  Serial.print(PlatformHal::pinName(currentScl));
   Serial.print(F(", Speed="));
   Serial.println(currentSpeed);
 }
 
 static void cmdSave() {
-  Preferences prefs;
-  prefs.begin("nexus_i2c", false);
-  prefs.putInt("sda", currentSda);
-  prefs.putInt("scl", currentScl);
-  prefs.putInt("speed", currentSpeed);
-  prefs.end();
-  Serial.print(F("Config saved to NVS: SDA=GPIO"));
-  Serial.print(currentSda);
-  Serial.print(F(", SCL=GPIO"));
-  Serial.print(currentScl);
+  PlatformHal::I2cConfig cfg = {currentSda, currentScl, currentSpeed};
+  PlatformHal::saveI2cConfig(cfg);
+  Serial.print(F("Config saved: SDA="));
+  Serial.print(PlatformHal::pinName(currentSda));
+  Serial.print(F(", SCL="));
+  Serial.print(PlatformHal::pinName(currentScl));
   Serial.print(F(", Speed="));
   Serial.println(currentSpeed);
 }
@@ -377,7 +370,7 @@ static void cmdRecover() {
 
   pinMode(currentScl, INPUT);
   pinMode(currentSda, INPUT);
-  Wire.begin(currentSda, currentScl, currentSpeed);
+  PlatformHal::i2cBegin(currentSda, currentScl, currentSpeed);
 
   if (recovered) {
     Serial.println(F("Result: I2C bus recovered successfully."));
@@ -418,8 +411,8 @@ static inline __attribute__((always_inline)) void pushI2cEvent(uint8_t b, uint8_
 }
 
 static void IRAM_ATTR sniffSdaChange() {
-  int sda = PinUtils::fastDigitalRead(sniffSdaPin);
-  int scl = PinUtils::fastDigitalRead(sniffSclPin);
+  int sda = PlatformHal::fastDigitalRead(sniffSdaPin);
+  int scl = PlatformHal::fastDigitalRead(sniffSclPin);
   if (scl == HIGH) {
     if (sda == LOW && !sniffStartDetected) {
       sniffStartDetected = true;
@@ -436,7 +429,7 @@ static void IRAM_ATTR sniffSdaChange() {
 
 static void IRAM_ATTR sniffSclRising() {
   if (!sniffStartDetected) return;
-  int sda = PinUtils::fastDigitalRead(sniffSdaPin);
+  int sda = PlatformHal::fastDigitalRead(sniffSdaPin);
   if (sniffBitCount < 8) {
     sniffByte = (sniffByte << 1) | (sda ? 1 : 0);
     sniffBitCount = sniffBitCount + 1;
@@ -511,7 +504,7 @@ static void cmdSniff() {
     Serial.print(F("\nDropped events: "));
     Serial.println(dropped);
   }
-  Wire.begin(currentSda, currentScl, currentSpeed);
+  PlatformHal::i2cBegin(currentSda, currentScl, currentSpeed);
 }
 
 static void printI2cHelp() {
@@ -531,23 +524,19 @@ static void printI2cHelp() {
 }
 
 void I2cMode::begin() {
-  Preferences prefs;
-  prefs.begin("nexus_i2c", true);
-  if (prefs.isKey("sda")) {
-    int sda = prefs.getInt("sda", PIN_I2C_SDA);
-    int scl = prefs.getInt("scl", PIN_I2C_SCL);
-    int speed = prefs.getInt("speed", 100000);
-    if (PinUtils::isSafeNvsPin(sda, true) && PinUtils::isSafeNvsPin(scl, true) && sda != scl &&
-        (speed == 100000 || speed == 400000 || speed == 1000000)) {
-      currentSda = sda;
-      currentScl = scl;
-      currentSpeed = speed;
+  PlatformHal::I2cConfig cfg;
+  if (PlatformHal::loadI2cConfig(cfg)) {
+    if (PlatformHal::isSafeNvsPin(cfg.sda, true) && PlatformHal::isSafeNvsPin(cfg.scl, true) &&
+        PlatformHal::isValidI2cPins(cfg.sda, cfg.scl) &&
+        (cfg.speed == 100000 || cfg.speed == 400000 || cfg.speed == 1000000)) {
+      currentSda = cfg.sda;
+      currentScl = cfg.scl;
+      currentSpeed = cfg.speed;
     } else {
-      Serial.println(F("[I2C] Invalid saved NVS config; using defaults."));
+      Serial.println(F("[I2C] Invalid saved config; using defaults."));
     }
   }
-  prefs.end();
-  Wire.begin(currentSda, currentScl, currentSpeed);
+  PlatformHal::i2cBegin(currentSda, currentScl, currentSpeed);
 }
 
 void I2cMode::handle(const String& cmd) {

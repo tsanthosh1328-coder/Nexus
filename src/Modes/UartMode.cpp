@@ -1,11 +1,14 @@
 #include <Arduino.h>
-#include <Preferences.h>
 #include "UartMode.h"
 #include "../config.h"
 #include "../CommandLine.h"
-#include "../PinUtils.h"
+#include "../Platform/PlatformHal.h"
 
-HardwareSerial UartBus(2);
+#if defined(ESP32)
+PlatformHal::NexusSerial UartBus(2);
+#elif defined(ARDUINO_ARCH_STM32)
+PlatformHal::NexusSerial UartBus(PIN_UART_RX, PIN_UART_TX);
+#endif
 
 static int currentTx = PIN_UART_TX;
 static int currentRx = PIN_UART_RX;
@@ -24,9 +27,7 @@ static const char* parityLabel(int p) {
 }
 
 static void applyUart() {
-  UartBus.end();
-  UartBus.setRxBufferSize(1024);
-  UartBus.begin(currentBaud, getSerialConfig(currentParity, currentStopBits), currentRx, currentTx);
+  PlatformHal::uartBegin(UartBus, currentBaud, getSerialConfig(currentParity, currentStopBits), currentRx, currentTx);
 }
 
 static void printUartHelp() {
@@ -45,10 +46,10 @@ static void printUartHelp() {
 }
 
 static void printCurrentConfig() {
-  Serial.print(F("TX=GPIO"));
-  Serial.print(currentTx);
-  Serial.print(F(", RX=GPIO"));
-  Serial.print(currentRx);
+  Serial.print(F("TX="));
+  Serial.print(PlatformHal::pinName(currentTx));
+  Serial.print(F(", RX="));
+  Serial.print(PlatformHal::pinName(currentRx));
   Serial.print(F(", "));
   Serial.print(currentBaud);
   Serial.print(F(" 8"));
@@ -88,19 +89,18 @@ static int readParity() {
 }
 
 static void cmdConfig() {
-  Serial.print(F("TX pin (current GPIO"));
-  Serial.print(currentTx);
+  Serial.print(F("TX pin (current "));
+  Serial.print(PlatformHal::pinName(currentTx));
   Serial.print(F("): "));
-  int tx = PinUtils::readValidPin(true);
-  if (tx == -1 || !PinUtils::confirmRestrictedPin(tx)) return;
+  int tx = PlatformHal::readPin(true);
+  if (tx == -1) return;
 
-  Serial.print(F("RX pin (current GPIO"));
-  Serial.print(currentRx);
+  Serial.print(F("RX pin (current "));
+  Serial.print(PlatformHal::pinName(currentRx));
   Serial.print(F("): "));
-  int rx = PinUtils::readValidPin();
-  if (rx == -1 || !PinUtils::confirmRestrictedPin(rx)) return;
-  if (tx == rx) {
-    Serial.println(F("Error: TX and RX must be different pins."));
+  int rx = PlatformHal::readPin();
+  if (rx == -1) return;
+  if (!PlatformHal::isValidUartPins(tx, rx)) {
     return;
   }
 
@@ -131,15 +131,9 @@ static void cmdConfig() {
 }
 
 static void cmdSave() {
-  Preferences prefs;
-  prefs.begin("nexus_uart", false);
-  prefs.putInt("tx", currentTx);
-  prefs.putInt("rx", currentRx);
-  prefs.putInt("baud", currentBaud);
-  prefs.putInt("parity", currentParity);
-  prefs.putInt("stop", currentStopBits);
-  prefs.end();
-  Serial.print(F("Config saved to NVS: "));
+  PlatformHal::UartConfig cfg = {currentTx, currentRx, currentBaud, currentParity, currentStopBits};
+  PlatformHal::saveUartConfig(cfg);
+  Serial.print(F("Config saved: "));
   printCurrentConfig();
 }
 
@@ -150,8 +144,7 @@ struct BaudTestResult {
 };
 
 static BaudTestResult testBaudRate(int baud) {
-  UartBus.end();
-  UartBus.begin(baud, SERIAL_8N1, currentRx, currentTx);
+  PlatformHal::uartBegin(UartBus, baud, SERIAL_8N1, currentRx, currentTx);
   delay(100);
   while (UartBus.available()) UartBus.read();
 
@@ -416,26 +409,21 @@ static void cmdPing() {
 }
 
 void UartMode::begin() {
-  Preferences prefs;
-  prefs.begin("nexus_uart", true);
-  if (prefs.isKey("tx")) {
-    int tx = prefs.getInt("tx", PIN_UART_TX);
-    int rx = prefs.getInt("rx", PIN_UART_RX);
-    int baud = prefs.getInt("baud", 9600);
-    int parity = prefs.getInt("parity", 0);
-    int stop = prefs.getInt("stop", 1);
-    if (PinUtils::isSafeNvsPin(tx, true) && PinUtils::isSafeNvsPin(rx) && tx != rx &&
-        baud >= 300 && baud <= 115200 && parity >= 0 && parity <= 2 && (stop == 1 || stop == 2)) {
-      currentTx = tx;
-      currentRx = rx;
-      currentBaud = baud;
-      currentParity = parity;
-      currentStopBits = stop;
+  PlatformHal::UartConfig cfg;
+  if (PlatformHal::loadUartConfig(cfg)) {
+    if (PlatformHal::isSafeNvsPin(cfg.tx, true) && PlatformHal::isSafeNvsPin(cfg.rx) &&
+        PlatformHal::isValidUartPins(cfg.tx, cfg.rx) &&
+        cfg.baud >= 300 && cfg.baud <= 115200 && cfg.parity >= 0 && cfg.parity <= 2 &&
+        (cfg.stopBits == 1 || cfg.stopBits == 2)) {
+      currentTx = cfg.tx;
+      currentRx = cfg.rx;
+      currentBaud = cfg.baud;
+      currentParity = cfg.parity;
+      currentStopBits = cfg.stopBits;
     } else {
-      Serial.println(F("[UART] Invalid saved NVS config; using defaults."));
+      Serial.println(F("[UART] Invalid saved config; using defaults."));
     }
   }
-  prefs.end();
   applyUart();
 }
 

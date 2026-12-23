@@ -46,7 +46,9 @@ Digital I/O tools — interact with GPIO pins without writing any code.
 | `reset`    | Return a pin to its default state             |
 | `pins`     | Print the ESP32 DevKit GPIO reference table   |
 
-**Pin safety:** restricted pins (GPIO 6–11, GPIO 0, GPIO 1, GPIO 3, and input-only GPIO 34–39) trigger a warning and a `y/n` confirmation before proceeding. Invalid pin numbers are rejected automatically.
+**Pin safety:** restricted pins trigger a warning and a `y/n` confirmation before proceeding:
+- **ESP32**: GPIO 6–11 (flash), GPIO 0 (boot), GPIO 1/3 (UART), and input-only GPIO 34–39 (blocked for output/PWM/pulls). Invalid pin numbers are rejected automatically.
+- **STM32F411**: pins are entered by name (`PA0`–`PA15`, `PB0`–`PB15`, `PC13`–`PC15`); `PA11`/`PA12` (USB CDC), `PA13`/`PA14` (SWD), and `PC14`/`PC15` (LSE crystal) trigger a warning.
 
 `sniff`, `toggle`, and `measure` run continuously and stop on any keypress.
 
@@ -114,19 +116,24 @@ SPI mode currently has no chip-specific shells (flash, EEPROM, SD). It's kept as
 
 ## Notes on Persistence
 
-Any mode with `config` + `save` follows the same pattern: `config` changes apply immediately but only for the current session, while `save` writes the configuration to the ESP32's flash (NVS) so it's restored automatically the next time Nexus boots.
+Any mode with `config` + `save` follows the same pattern: `config` changes apply immediately but only for the current session, while `save` writes the configuration to flash (NVS `Preferences` on ESP32, flash-backed `EEPROM` emulation on STM32F411) so it's restored automatically the next time Nexus boots. Saved configs are validated on boot before use.
 
 ---
 
 ## Hardware
 
-Default pin assignments, set in `config.h`:
+Default pin assignments, set in `src/config.h`:
 
-| Bus  | Pins                                  |
-|------|----------------------------------------|
-| UART | TX = 17, RX = 16                       |
-| I2C  | SDA = 21, SCL = 22                     |
-| SPI  | MOSI = 23, MISO = 19, SCK = 18, CS = 5 |
-| DIO  | Default test pin = 4                   |
+| Bus  | ESP32 DevKit                            | STM32F411CEU6 (Black Pill)             |
+|------|-----------------------------------------|----------------------------------------|
+| UART | TX = 17, RX = 16                        | TX = PA9, RX = PA10 (`USART1`)         |
+| I2C  | SDA = 21, SCL = 22                      | SDA = PB7, SCL = PB6 (`I2C1`)          |
+| SPI  | MOSI = 23, MISO = 19, SCK = 18, CS = 5  | MOSI = PA7, MISO = PA6, SCK = PA5, CS = PA4 (`SPI1`) |
+| DIO  | Default test pin = 4                    | Default test pin = PC13 (onboard LED)  |
+
+On **STM32F411**, peripheral pins must match supported alternate-function mappings:
+- **UART**: `PA9/PA10`, `PB6/PB7`, `PA2/PA3`, `PA11/PA12`
+- **I2C1**: `SDA` = `PB7` or `PB9`, `SCL` = `PB6` or `PB8`
+- **SPI1**: `MOSI` = `PA7` or `PB5`, `MISO` = `PA6` or `PB4`, `SCK` = `PA5` or `PB3` (any distinct `CS`)
 
 All of the above can be changed at runtime with each mode's `config` submode.

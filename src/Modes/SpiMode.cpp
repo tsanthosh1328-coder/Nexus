@@ -1,10 +1,9 @@
 #include <Arduino.h>
 #include <SPI.h>
-#include <Preferences.h>
 #include "SpiMode.h"
 #include "../config.h"
 #include "../CommandLine.h"
-#include "../PinUtils.h"
+#include "../Platform/PlatformHal.h"
 
 static int currentMosi = PIN_SPI_MOSI;
 static int currentMiso = PIN_SPI_MISO;
@@ -15,32 +14,31 @@ static int currentClockSpeed = 1000000;
 using CommandLine::printHexByte;
 
 static void cmdConfig() {
-  Serial.print(F("MOSI pin (current GPIO"));
-  Serial.print(currentMosi);
+  Serial.print(F("MOSI pin (current "));
+  Serial.print(PlatformHal::pinName(currentMosi));
   Serial.print(F("): "));
-  int mosi = PinUtils::readValidPin(true);
-  if (mosi == -1 || !PinUtils::confirmRestrictedPin(mosi)) return;
+  int mosi = PlatformHal::readPin(true);
+  if (mosi == -1) return;
 
-  Serial.print(F("MISO pin (current GPIO"));
-  Serial.print(currentMiso);
+  Serial.print(F("MISO pin (current "));
+  Serial.print(PlatformHal::pinName(currentMiso));
   Serial.print(F("): "));
-  int miso = PinUtils::readValidPin();
-  if (miso == -1 || !PinUtils::confirmRestrictedPin(miso)) return;
+  int miso = PlatformHal::readPin();
+  if (miso == -1) return;
 
-  Serial.print(F("SCK pin (current GPIO"));
-  Serial.print(currentSck);
+  Serial.print(F("SCK pin (current "));
+  Serial.print(PlatformHal::pinName(currentSck));
   Serial.print(F("): "));
-  int sck = PinUtils::readValidPin(true);
-  if (sck == -1 || !PinUtils::confirmRestrictedPin(sck)) return;
+  int sck = PlatformHal::readPin(true);
+  if (sck == -1) return;
 
-  Serial.print(F("CS pin (current GPIO"));
-  Serial.print(currentCs);
+  Serial.print(F("CS pin (current "));
+  Serial.print(PlatformHal::pinName(currentCs));
   Serial.print(F("): "));
-  int cs = PinUtils::readValidPin(true);
-  if (cs == -1 || !PinUtils::confirmRestrictedPin(cs)) return;
+  int cs = PlatformHal::readPin(true);
+  if (cs == -1) return;
 
-  if (mosi == miso || mosi == sck || mosi == cs || miso == sck || miso == cs || sck == cs) {
-    Serial.println(F("Error: MOSI, MISO, SCK, and CS must all be different pins."));
+  if (!PlatformHal::isValidSpiPins(mosi, miso, sck, cs)) {
     return;
   }
 
@@ -56,38 +54,31 @@ static void cmdConfig() {
   currentCs = cs;
   currentClockSpeed = speed;
 
-  SPI.end();
-  SPI.begin(sck, miso, mosi, cs);
+  PlatformHal::spiBegin(currentSck, currentMiso, currentMosi, currentCs);
 
-  Serial.print(F("Config applied for this session. Type 'save' to make it permanent.\nMOSI=GPIO"));
-  Serial.print(currentMosi);
-  Serial.print(F(", MISO=GPIO"));
-  Serial.print(currentMiso);
-  Serial.print(F(", SCK=GPIO"));
-  Serial.print(currentSck);
-  Serial.print(F(", CS=GPIO"));
-  Serial.print(currentCs);
+  Serial.print(F("Config applied for this session. Type 'save' to make it permanent.\nMOSI="));
+  Serial.print(PlatformHal::pinName(currentMosi));
+  Serial.print(F(", MISO="));
+  Serial.print(PlatformHal::pinName(currentMiso));
+  Serial.print(F(", SCK="));
+  Serial.print(PlatformHal::pinName(currentSck));
+  Serial.print(F(", CS="));
+  Serial.print(PlatformHal::pinName(currentCs));
   Serial.print(F(", Clock="));
   Serial.println(currentClockSpeed);
 }
 
 static void cmdSave() {
-  Preferences prefs;
-  prefs.begin("nexus_spi", false);
-  prefs.putInt("mosi", currentMosi);
-  prefs.putInt("miso", currentMiso);
-  prefs.putInt("sck", currentSck);
-  prefs.putInt("cs", currentCs);
-  prefs.putInt("clk", currentClockSpeed);
-  prefs.end();
-  Serial.print(F("Config saved to NVS: MOSI=GPIO"));
-  Serial.print(currentMosi);
-  Serial.print(F(", MISO=GPIO"));
-  Serial.print(currentMiso);
-  Serial.print(F(", SCK=GPIO"));
-  Serial.print(currentSck);
-  Serial.print(F(", CS=GPIO"));
-  Serial.print(currentCs);
+  PlatformHal::SpiConfig cfg = {currentMosi, currentMiso, currentSck, currentCs, currentClockSpeed};
+  PlatformHal::saveSpiConfig(cfg);
+  Serial.print(F("Config saved: MOSI="));
+  Serial.print(PlatformHal::pinName(currentMosi));
+  Serial.print(F(", MISO="));
+  Serial.print(PlatformHal::pinName(currentMiso));
+  Serial.print(F(", SCK="));
+  Serial.print(PlatformHal::pinName(currentSck));
+  Serial.print(F(", CS="));
+  Serial.print(PlatformHal::pinName(currentCs));
   Serial.print(F(", Clock="));
   Serial.println(currentClockSpeed);
 }
@@ -124,8 +115,8 @@ static inline __attribute__((always_inline)) void pushSpiEvent(uint8_t mosi, uin
 
 static void IRAM_ATTR sniffSckRising() {
   if (!sniffTransactionActive) return;
-  int mosi = PinUtils::fastDigitalRead(currentMosi) ? 1 : 0;
-  int miso = PinUtils::fastDigitalRead(currentMiso) ? 1 : 0;
+  int mosi = PlatformHal::fastDigitalRead(currentMosi) ? 1 : 0;
+  int miso = PlatformHal::fastDigitalRead(currentMiso) ? 1 : 0;
   sniffMosiAccum = (sniffMosiAccum << 1) | mosi;
   sniffMisoAccum = (sniffMisoAccum << 1) | miso;
   sniffBitCount = sniffBitCount + 1;
@@ -138,7 +129,7 @@ static void IRAM_ATTR sniffSckRising() {
 }
 
 static void IRAM_ATTR sniffCsChange() {
-  int cs = PinUtils::fastDigitalRead(currentCs);
+  int cs = PlatformHal::fastDigitalRead(currentCs);
   sniffBitCount = 0;
   sniffMosiAccum = 0;
   sniffMisoAccum = 0;
@@ -224,7 +215,7 @@ static void cmdSniff() {
     Serial.print(F("Dropped events: "));
     Serial.println(dropped);
   }
-  SPI.begin(currentSck, currentMiso, currentMosi, currentCs);
+  PlatformHal::spiBegin(currentSck, currentMiso, currentMosi, currentCs);
 }
 
 static void printSpiHelp() {
@@ -238,29 +229,22 @@ static void printSpiHelp() {
 }
 
 void SpiMode::begin() {
-  Preferences prefs;
-  prefs.begin("nexus_spi", true);
-  if (prefs.isKey("mosi")) {
-    int mosi = prefs.getInt("mosi", PIN_SPI_MOSI);
-    int miso = prefs.getInt("miso", PIN_SPI_MISO);
-    int sck = prefs.getInt("sck", PIN_SPI_SCK);
-    int cs = prefs.getInt("cs", PIN_SPI_CS);
-    int clk = prefs.getInt("clk", 1000000);
-    if (PinUtils::isSafeNvsPin(mosi, true) && PinUtils::isSafeNvsPin(miso) &&
-        PinUtils::isSafeNvsPin(sck, true) && PinUtils::isSafeNvsPin(cs, true) &&
-        mosi != miso && mosi != sck && mosi != cs && miso != sck && miso != cs && sck != cs &&
-        clk >= 100000 && clk <= 40000000) {
-      currentMosi = mosi;
-      currentMiso = miso;
-      currentSck = sck;
-      currentCs = cs;
-      currentClockSpeed = clk;
+  PlatformHal::SpiConfig cfg;
+  if (PlatformHal::loadSpiConfig(cfg)) {
+    if (PlatformHal::isSafeNvsPin(cfg.mosi, true) && PlatformHal::isSafeNvsPin(cfg.miso) &&
+        PlatformHal::isSafeNvsPin(cfg.sck, true) && PlatformHal::isSafeNvsPin(cfg.cs, true) &&
+        PlatformHal::isValidSpiPins(cfg.mosi, cfg.miso, cfg.sck, cfg.cs) &&
+        cfg.clockSpeed >= 100000 && cfg.clockSpeed <= 40000000) {
+      currentMosi = cfg.mosi;
+      currentMiso = cfg.miso;
+      currentSck = cfg.sck;
+      currentCs = cfg.cs;
+      currentClockSpeed = cfg.clockSpeed;
     } else {
-      Serial.println(F("[SPI] Invalid saved NVS config; using defaults."));
+      Serial.println(F("[SPI] Invalid saved config; using defaults."));
     }
   }
-  prefs.end();
-  SPI.begin(currentSck, currentMiso, currentMosi, currentCs);
+  PlatformHal::spiBegin(currentSck, currentMiso, currentMosi, currentCs);
 }
 
 void SpiMode::handle(const String& cmd) {

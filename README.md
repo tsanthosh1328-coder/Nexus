@@ -16,7 +16,7 @@
 ![License](https://img.shields.io/badge/License-MIT-blue)
 ![GitHub](https://img.shields.io/badge/GitHub-tsanthosh1328--coder-181717?logo=github&logoColor=white)
 
-A serial-controlled hardware analysis toolkit for ESP32.  
+A serial-controlled hardware analysis toolkit for **ESP32** and **STM32F411CEU6 (Black Pill)**.  
 Plug in, open a serial monitor, and start exploring hardware — no sketches, no flashing, no setup.
 
 Nexus eliminates the write-flash-test loop for hardware exploration. Instead of writing a throwaway sketch every time you want to probe a sensor or debug a protocol, you type a command into a serial monitor and get an instant result.
@@ -38,14 +38,17 @@ Full command reference: see [MANUAL.md](MANUAL.md)
 
 ## Requirements
 
-- ESP32 DevKit (WROOM-32)
-- PlatformIO (builds against pinned `pioarduino/platform-espressif32` `55.03.39` / Arduino-ESP32 `3.3.9`)
+- ESP32 DevKit (WROOM-32) **or** STM32F411CEU6 (Black Pill V2.0)
+- PlatformIO
+  - `esp32dev`: pinned `pioarduino/platform-espressif32` `55.03.39` / Arduino-ESP32 `3.3.9`
+  - `blackpill_f411ce`: `ststm32` / `arduinoststm32` (USB CDC enabled so hardware UARTs stay free)
 - Serial monitor (115200 baud)
 
 ## Highlights
 
-- **Cross-mode pin safety**: Shared ESP32 DevKit validation across DIO, I2C, SPI, and UART (warns on restricted pins, blocks input-only GPIOs for outputs/pulls, rejects duplicate pins, and validates saved NVS configs on boot)
-- **Buffered passive sniffing**: 256-event ring buffers with IRAM-safe direct GPIO register reads and dropped-event reporting for both I2C and SPI
+- **Multi-board HAL**: Shared CLI and modes across ESP32 and STM32F411 via `PlatformHal` (NVS on ESP32, flash EEPROM emulation on STM32; LEDC vs. `analogWriteFrequency` PWM; AF pin validation on STM32)
+- **Cross-mode pin safety**: Shared pin validation across DIO, I2C, SPI, and UART (warns on restricted pins, blocks input-only GPIOs for outputs/pulls, rejects duplicate pins, and validates saved configs on boot)
+- **Buffered passive sniffing**: 256-event ring buffers with IRAM-safe direct GPIO register reads (`GPIO_IN_REG` on ESP32, `digitalReadFast()` on STM32) and dropped-event reporting for both I2C and SPI
 - **Bus correctness**: I2C repeated-START register reads, short-read reporting, strict hex validation on UART writes, and clean `~exit` escape buffering in UART bridge mode
 
 ## Flash
@@ -53,7 +56,12 @@ Full command reference: see [MANUAL.md](MANUAL.md)
 ```bash
 git clone https://github.com/tsanthosh1328-coder/Nexus.git
 cd Nexus
-pio run --target upload
+
+# ESP32 DevKit
+pio run -e esp32dev --target upload
+
+# STM32F411CEU6 Black Pill
+pio run -e blackpill_f411ce --target upload
 ```
 
 ---

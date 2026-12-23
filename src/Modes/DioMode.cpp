@@ -1,36 +1,27 @@
 #include <Arduino.h>
 #include "DioMode.h"
 #include "../CommandLine.h"
-#include "../PinUtils.h"
+#include "../Platform/PlatformHal.h"
 
 static int readPin(bool requireOutput = false) {
-  int pin = PinUtils::readValidPin(requireOutput);
-  if (pin == -1) return -1;
-  if (!PinUtils::confirmRestrictedPin(pin)) return -1;
-  return pin;
+  return PlatformHal::readPin(requireOutput);
 }
 
 static int readInterval() {
-  int val = CommandLine::readInt(1, 60000);
-  if (val == -1) return -1;
-  return val;
+  return CommandLine::readInt(1, 60000);
 }
 
 static int readDuty() {
-  int val = CommandLine::readInt(0, 255);
-  if (val == -1) return -1;
-  return val;
+  return CommandLine::readInt(0, 255);
 }
 
 static int readFreq() {
-  int val = CommandLine::readInt(1, 40000);
-  if (val == -1) return -1;
-  return val;
+  return CommandLine::readInt(1, 40000);
 }
 
 static int promptState() {
   while (true) {
-    Serial.print("State (HIGH/LOW): ");
+    Serial.print(F("State (HIGH/LOW): "));
     String line = CommandLine::readInput();
     if (CommandLine::isAbortCommand(line)) return -1;
     line.toLowerCase();
@@ -43,7 +34,7 @@ static int promptState() {
 
 static int promptPinMode() {
   while (true) {
-    Serial.print("Mode (INPUT/OUTPUT): ");
+    Serial.print(F("Mode (INPUT/OUTPUT): "));
     String line = CommandLine::readInput();
     if (CommandLine::isAbortCommand(line)) return -1;
     line.toLowerCase();
@@ -74,43 +65,19 @@ static void printDioHelp() {
   Serial.println(F("╚══════════════╩═══════════════════════════════╝"));
 }
 
-static void printPins() {
-  Serial.println(F("╔══════════════╦═══════════════════════════════╗"));
-  Serial.println(F("║           NEXUS - DIO PINS                   ║"));
-  Serial.println(F("╠══════════════╬═══════════════════════════════╣"));
-  Serial.println(F("║  RESTRICTED                                  ║"));
-  Serial.println(F("╠══════════════╬═══════════════════════════════╣"));
-  Serial.println(F("║ GPIO0        ║ Boot pin — use with caution   ║"));
-  Serial.println(F("║ GPIO1        ║ UART TX — avoid               ║"));
-  Serial.println(F("║ GPIO3        ║ UART RX — avoid               ║"));
-  Serial.println(F("║ GPIO6-11     ║ Internal flash — never use    ║"));
-  Serial.println(F("║ GPIO34-39    ║ Input only — no OUTPUT/PWM    ║"));
-  Serial.println(F("╠══════════════╬═══════════════════════════════╣"));
-  Serial.println(F("║  INVALID (DO NOT EXIST)                      ║"));
-  Serial.println(F("╠══════════════╬═══════════════════════════════╣"));
-  Serial.println(F("║ GPIO20, 24,  ║ Not present on ESP32 DevKit   ║"));
-  Serial.println(F("║ 28, 29, 30,  ║                               ║"));
-  Serial.println(F("║ 31           ║                               ║"));
-  Serial.println(F("╠══════════════╬═══════════════════════════════╣"));
-  Serial.println(F("║ All other unlisted GPIOs are safe for general║"));
-  Serial.println(F("║ use.                                         ║"));
-  Serial.println(F("╚══════════════╩═══════════════════════════════╝"));
-}
-
 static void cmdRead() {
-  Serial.print(F("Pin number: "));
+  Serial.print(F("Pin: "));
   int pin = readPin();
   if (pin == -1) return;
 
   int state = digitalRead(pin);
-  Serial.print("GPIO");
-  Serial.print(pin);
-  Serial.print(": ");
+  Serial.print(PlatformHal::pinName(pin));
+  Serial.print(F(": "));
   Serial.println(state == HIGH ? "HIGH" : "LOW");
 }
 
 static void cmdSet() {
-  Serial.print(F("Pin number: "));
+  Serial.print(F("Pin: "));
   int pin = readPin(true);
   if (pin == -1) return;
 
@@ -119,59 +86,57 @@ static void cmdSet() {
 
   pinMode(pin, OUTPUT);
   digitalWrite(pin, state);
-  Serial.print("GPIO");
-  Serial.print(pin);
-  Serial.print(" set to ");
+  Serial.print(PlatformHal::pinName(pin));
+  Serial.print(F(" set to "));
   Serial.println(state == HIGH ? "HIGH" : "LOW");
 }
 
 static void cmdConfig() {
-  Serial.print(F("Pin number: "));
+  Serial.print(F("Pin: "));
   int pin = readPin();
   if (pin == -1) return;
 
   int mode = promptPinMode();
   if (mode == -1) return;
-  if (mode == OUTPUT && PinUtils::isInputOnlyPin(pin)) {
-    Serial.print(F("Error: GPIO"));
-    Serial.print(pin);
+  if (mode == OUTPUT && PlatformHal::isInputOnlyPin(pin)) {
+    Serial.print(F("Error: "));
+    Serial.print(PlatformHal::pinName(pin));
     Serial.println(F(" is input-only and cannot drive outputs or internal pulls."));
     return;
   }
   pinMode(pin, mode);
 
-  Serial.print("GPIO");
-  Serial.print(pin);
-  Serial.print(" configured as ");
+  Serial.print(PlatformHal::pinName(pin));
+  Serial.print(F(" configured as "));
   Serial.println(mode == INPUT ? "INPUT" : "OUTPUT");
 }
 
 static void cmdPwm() {
-  Serial.print(F("Pin number: "));
+  Serial.print(F("Pin: "));
   int pin = readPin(true);
   if (pin == -1) return;
 
-  Serial.print("Frequency (Hz): ");
+  Serial.print(F("Frequency (Hz): "));
   int freq = readFreq();
   if (freq == -1) return;
 
-  Serial.print("Duty cycle (0-255): ");
+  Serial.print(F("Duty cycle (0-255): "));
   int duty = readDuty();
   if (duty == -1) return;
 
-  ledcAttach(pin, freq, 8);
-  ledcWrite(pin, duty);
+  PlatformHal::pwmStart(pin, freq, duty);
 
-  Serial.print("PWM on GPIO");
-  Serial.print(pin);
-  Serial.print(" at ");
+  Serial.print(F("PWM on "));
+  Serial.print(PlatformHal::pinName(pin));
+  Serial.print(F(" at "));
   Serial.print(freq);
-  Serial.print(" Hz, duty ");
+  Serial.print(F(" Hz, duty "));
   Serial.println(duty);
 }
 
 static void cmdScan() {
-  int safePins[] = {0, 2, 4, 5, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 32, 33, 34, 35, 36, 39};
+  size_t count = 0;
+  const int* pins = PlatformHal::scanPins(count);
   const int COL1 = 14;
   const int COL2 = 12;
   const int COL3 = 28;
@@ -180,32 +145,25 @@ static void cmdScan() {
   Serial.println(F("║ PIN          ║ MODE       ║ STATE                      ║"));
   Serial.println(F("╠══════════════╬════════════╬════════════════════════════╣"));
 
-  for (int i = 0; i < (int)(sizeof(safePins) / sizeof(safePins[0])); i++) {
-    int pin = safePins[i];
+  for (size_t i = 0; i < count; i++) {
+    int pin = pins[i];
     int state = digitalRead(pin);
-    uint32_t enable = (pin < 32) ? REG_READ(GPIO_ENABLE_REG) : REG_READ(GPIO_ENABLE1_REG);
-    int bit = (pin < 32) ? pin : (pin - 32);
-    bool isOutput = (enable >> bit) & 1;
+    bool isOutput = PlatformHal::isPinOutput(pin);
 
-    String pinStr = "GPIO";
-    if (pin < 10) pinStr += " ";
-    pinStr += String(pin);
+    String pinStr = PlatformHal::pinName(pin);
     Serial.print(F("║ "));
     Serial.print(pinStr);
-    int pad = COL1 - 1 - pinStr.length();
-    for (int j = 0; j < pad; j++) Serial.print(' ');
+    for (int j = pinStr.length(); j < COL1 - 1; j++) Serial.print(' ');
     Serial.print(F("║ "));
 
     const char* modeStr = isOutput ? "OUTPUT" : "INPUT";
     Serial.print(modeStr);
-    pad = COL2 - 1 - strlen(modeStr);
-    for (int j = 0; j < pad; j++) Serial.print(' ');
+    for (int j = strlen(modeStr); j < COL2 - 1; j++) Serial.print(' ');
     Serial.print(F("║ "));
 
     const char* stateStr = (state == HIGH) ? "HIGH" : "LOW";
     Serial.print(stateStr);
-    pad = COL3 - 1 - strlen(stateStr);
-    for (int j = 0; j < pad; j++) Serial.print(' ');
+    for (int j = strlen(stateStr); j < COL3 - 1; j++) Serial.print(' ');
     Serial.println(F("║"));
   }
 
@@ -213,18 +171,19 @@ static void cmdScan() {
 }
 
 static void cmdSniff() {
-  Serial.print(F("Pin number: "));
+  Serial.print(F("Pin: "));
   int pin = readPin();
   if (pin == -1) return;
 
-  Serial.print("Sniffing GPIO");
-  Serial.print(pin);
-  Serial.println(". Press any key to stop.");
+  String name = PlatformHal::pinName(pin);
+  Serial.print(F("Sniffing "));
+  Serial.print(name);
+  Serial.println(F(". Press any key to stop."));
 
   int lastState = digitalRead(pin);
-  Serial.print("0 ms - GPIO");
-  Serial.print(pin);
-  Serial.print(": ");
+  Serial.print(F("0 ms - "));
+  Serial.print(name);
+  Serial.print(F(": "));
   Serial.println(lastState == HIGH ? "HIGH" : "LOW");
 
   while (true) {
@@ -235,9 +194,9 @@ static void cmdSniff() {
     int state = digitalRead(pin);
     if (state != lastState) {
       Serial.print(millis());
-      Serial.print(" ms - GPIO");
-      Serial.print(pin);
-      Serial.print(": ");
+      Serial.print(F(" ms - "));
+      Serial.print(name);
+      Serial.print(F(": "));
       Serial.println(state == HIGH ? "HIGH" : "LOW");
       lastState = state;
     }
@@ -246,22 +205,23 @@ static void cmdSniff() {
 }
 
 static void cmdToggle() {
-  Serial.print(F("Pin number: "));
+  Serial.print(F("Pin: "));
   int pin = readPin(true);
   if (pin == -1) return;
 
-  Serial.print("Interval (ms): ");
+  Serial.print(F("Interval (ms): "));
   int interval = readInterval();
   if (interval == -1) return;
 
   pinMode(pin, OUTPUT);
   bool state = LOW;
+  String name = PlatformHal::pinName(pin);
 
-  Serial.print("Toggling GPIO");
-  Serial.print(pin);
-  Serial.print(" every ");
+  Serial.print(F("Toggling "));
+  Serial.print(name);
+  Serial.print(F(" every "));
   Serial.print(interval);
-  Serial.println(" ms. Press any key to stop.");
+  Serial.println(F(" ms. Press any key to stop."));
 
   while (true) {
     if (Serial.available()) {
@@ -271,35 +231,34 @@ static void cmdToggle() {
     state = !state;
     digitalWrite(pin, state);
     Serial.print(millis());
-    Serial.print(" ms - GPIO");
-    Serial.print(pin);
-    Serial.print(": ");
+    Serial.print(F(" ms - "));
+    Serial.print(name);
+    Serial.print(F(": "));
     Serial.println(state == HIGH ? "HIGH" : "LOW");
     delay(interval);
   }
 }
 
 static void cmdPulse() {
-  Serial.print(F("Pin number: "));
+  Serial.print(F("Pin: "));
   int pin = readPin(true);
   if (pin == -1) return;
 
-  Serial.print("Duration (ms): ");
+  Serial.print(F("Duration (ms): "));
   int duration = readInterval();
   if (duration == -1) return;
 
+  String name = PlatformHal::pinName(pin);
   pinMode(pin, OUTPUT);
   digitalWrite(pin, HIGH);
-  Serial.print("GPIO");
-  Serial.print(pin);
-  Serial.print(" HIGH for ");
+  Serial.print(name);
+  Serial.print(F(" HIGH for "));
   Serial.print(duration);
-  Serial.println(" ms");
+  Serial.println(F(" ms"));
   delay(duration);
   digitalWrite(pin, LOW);
-  Serial.print("GPIO");
-  Serial.print(pin);
-  Serial.println(" LOW — pulse complete.");
+  Serial.print(name);
+  Serial.println(F(" LOW — pulse complete."));
 }
 
 static volatile uint32_t edgeCount = 0;
@@ -309,13 +268,13 @@ static void IRAM_ATTR isrRising() {
 }
 
 static void cmdMeasure() {
-  Serial.print(F("Pin number: "));
+  Serial.print(F("Pin: "));
   int pin = readPin();
   if (pin == -1) return;
 
-  Serial.print("Measuring frequency on GPIO");
-  Serial.println(pin);
-  Serial.println("Press any key to stop.");
+  Serial.print(F("Measuring frequency on "));
+  Serial.println(PlatformHal::pinName(pin));
+  Serial.println(F("Press any key to stop."));
 
   bool stopped = false;
   while (!stopped) {
@@ -342,42 +301,39 @@ static void cmdMeasure() {
     interrupts();
 
     Serial.print(count);
-    Serial.println(" Hz");
+    Serial.println(F(" Hz"));
   }
 }
 
 static void cmdPullup() {
-  Serial.print(F("Pin number: "));
+  Serial.print(F("Pin: "));
   int pin = readPin(true);
   if (pin == -1) return;
 
   pinMode(pin, INPUT_PULLUP);
-  Serial.print("GPIO");
-  Serial.print(pin);
-  Serial.println(" pull-up enabled.");
+  Serial.print(PlatformHal::pinName(pin));
+  Serial.println(F(" pull-up enabled."));
 }
 
 static void cmdPulldown() {
-  Serial.print(F("Pin number: "));
+  Serial.print(F("Pin: "));
   int pin = readPin(true);
   if (pin == -1) return;
 
   pinMode(pin, INPUT_PULLDOWN);
-  Serial.print("GPIO");
-  Serial.print(pin);
-  Serial.println(" pull-down enabled.");
+  Serial.print(PlatformHal::pinName(pin));
+  Serial.println(F(" pull-down enabled."));
 }
 
 static void cmdReset() {
-  Serial.print(F("Pin number: "));
+  Serial.print(F("Pin: "));
   int pin = readPin();
   if (pin == -1) return;
 
-  ledcDetach(pin);
+  PlatformHal::pwmStop(pin);
   pinMode(pin, INPUT);
-  Serial.print("GPIO");
-  Serial.print(pin);
-  Serial.println(" reset to INPUT.");
+  Serial.print(PlatformHal::pinName(pin));
+  Serial.println(F(" reset to INPUT."));
 }
 
 void DioMode::handle(const String& cmd) {
@@ -411,12 +367,12 @@ void DioMode::handle(const String& cmd) {
   } else if (command == "reset") {
     cmdReset();
   } else if (command == "pins") {
-    printPins();
+    PlatformHal::printPinsTable();
   } else {
     String upper = command;
     upper.toUpperCase();
-    Serial.print("[DIO] ");
+    Serial.print(F("[DIO] "));
     Serial.print(upper);
-    Serial.println(" — not implemented yet.");
+    Serial.println(F(" — not implemented yet."));
   }
 }

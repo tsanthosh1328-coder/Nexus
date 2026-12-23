@@ -18,7 +18,7 @@ void setup() {
   Serial.println(F("║  ██║╚██╗██║██╔══╝   ██╔██╗ ██║   ██║╚════██║║"));
   Serial.println(F("║  ██║ ╚████║███████╗██╔╝ ██╗╚██████╔╝███████║║"));
   Serial.println(F("║  ╚═╝  ╚═══╝╚══════╝╚═╝  ╚═╝ ╚═════╝ ╚══════╝║"));
-  Serial.println(F("║           v1.0 | ESP32 | Serial CLI         ║"));
+  Serial.println(F(NEXUS_BOARD_BANNER));
   Serial.println(F("╚═════════════════════════════════════════════╝"));
   Serial.println();
 
