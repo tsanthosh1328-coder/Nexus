@@ -2,114 +2,135 @@
 #include <SPI.h>
 #include <Preferences.h>
 #include "SpiMode.h"
-#include "config.h"
+#include "../config.h"
 #include "../CommandLine.h"
+#include "../PinUtils.h"
 
-int SpiMode::currentMosi = PIN_SPI_MOSI;
-int SpiMode::currentMiso = PIN_SPI_MISO;
-int SpiMode::currentSck = PIN_SPI_SCK;
-int SpiMode::currentCs = PIN_SPI_CS;
-int SpiMode::currentClockSpeed = 1000000;
+static int currentMosi = PIN_SPI_MOSI;
+static int currentMiso = PIN_SPI_MISO;
+static int currentSck = PIN_SPI_SCK;
+static int currentCs = PIN_SPI_CS;
+static int currentClockSpeed = 1000000;
 
-static void printHexByte(uint8_t b) {
-  if (b < 0x10) Serial.print("0");
-  Serial.print(b, HEX);
-}
+using CommandLine::printHexByte;
 
 static void cmdConfig() {
-  Serial.print("MOSI pin (current GPIO");
-  Serial.print(SpiMode::currentMosi);
-  Serial.print("): ");
-  int mosi = CommandLine::readInt(0, 39);
-  if (mosi == -1) return;
+  Serial.print(F("MOSI pin (current GPIO"));
+  Serial.print(currentMosi);
+  Serial.print(F("): "));
+  int mosi = PinUtils::readValidPin(true);
+  if (mosi == -1 || !PinUtils::confirmRestrictedPin(mosi)) return;
 
-  Serial.print("MISO pin (current GPIO");
-  Serial.print(SpiMode::currentMiso);
-  Serial.print("): ");
-  int miso = CommandLine::readInt(0, 39);
-  if (miso == -1) return;
+  Serial.print(F("MISO pin (current GPIO"));
+  Serial.print(currentMiso);
+  Serial.print(F("): "));
+  int miso = PinUtils::readValidPin();
+  if (miso == -1 || !PinUtils::confirmRestrictedPin(miso)) return;
 
-  Serial.print("SCK pin (current GPIO");
-  Serial.print(SpiMode::currentSck);
-  Serial.print("): ");
-  int sck = CommandLine::readInt(0, 39);
-  if (sck == -1) return;
+  Serial.print(F("SCK pin (current GPIO"));
+  Serial.print(currentSck);
+  Serial.print(F("): "));
+  int sck = PinUtils::readValidPin(true);
+  if (sck == -1 || !PinUtils::confirmRestrictedPin(sck)) return;
 
-  Serial.print("CS pin (current GPIO");
-  Serial.print(SpiMode::currentCs);
-  Serial.print("): ");
-  int cs = CommandLine::readInt(0, 39);
-  if (cs == -1) return;
+  Serial.print(F("CS pin (current GPIO"));
+  Serial.print(currentCs);
+  Serial.print(F("): "));
+  int cs = PinUtils::readValidPin(true);
+  if (cs == -1 || !PinUtils::confirmRestrictedPin(cs)) return;
 
-  Serial.print("Clock speed (100000-40000000, current ");
-  Serial.print(SpiMode::currentClockSpeed);
-  Serial.println("): ");
+  if (mosi == miso || mosi == sck || mosi == cs || miso == sck || miso == cs || sck == cs) {
+    Serial.println(F("Error: MOSI, MISO, SCK, and CS must all be different pins."));
+    return;
+  }
+
+  Serial.print(F("Clock speed (100000-40000000, current "));
+  Serial.print(currentClockSpeed);
+  Serial.println(F("): "));
   int speed = CommandLine::readInt(100000, 40000000);
   if (speed == -1) return;
 
-  SpiMode::currentMosi = mosi;
-  SpiMode::currentMiso = miso;
-  SpiMode::currentSck = sck;
-  SpiMode::currentCs = cs;
-  SpiMode::currentClockSpeed = speed;
+  currentMosi = mosi;
+  currentMiso = miso;
+  currentSck = sck;
+  currentCs = cs;
+  currentClockSpeed = speed;
 
   SPI.end();
   SPI.begin(sck, miso, mosi, cs);
 
   Serial.print(F("Config applied for this session. Type 'save' to make it permanent.\nMOSI=GPIO"));
-  Serial.print(SpiMode::currentMosi);
+  Serial.print(currentMosi);
   Serial.print(F(", MISO=GPIO"));
-  Serial.print(SpiMode::currentMiso);
+  Serial.print(currentMiso);
   Serial.print(F(", SCK=GPIO"));
-  Serial.print(SpiMode::currentSck);
+  Serial.print(currentSck);
   Serial.print(F(", CS=GPIO"));
-  Serial.print(SpiMode::currentCs);
+  Serial.print(currentCs);
   Serial.print(F(", Clock="));
-  Serial.println(SpiMode::currentClockSpeed);
+  Serial.println(currentClockSpeed);
 }
 
 static void cmdSave() {
   Preferences prefs;
   prefs.begin("nexus_spi", false);
-  prefs.putInt("mosi", SpiMode::currentMosi);
-  prefs.putInt("miso", SpiMode::currentMiso);
-  prefs.putInt("sck", SpiMode::currentSck);
-  prefs.putInt("cs", SpiMode::currentCs);
-  prefs.putInt("clk", SpiMode::currentClockSpeed);
+  prefs.putInt("mosi", currentMosi);
+  prefs.putInt("miso", currentMiso);
+  prefs.putInt("sck", currentSck);
+  prefs.putInt("cs", currentCs);
+  prefs.putInt("clk", currentClockSpeed);
   prefs.end();
   Serial.print(F("Config saved to NVS: MOSI=GPIO"));
-  Serial.print(SpiMode::currentMosi);
+  Serial.print(currentMosi);
   Serial.print(F(", MISO=GPIO"));
-  Serial.print(SpiMode::currentMiso);
+  Serial.print(currentMiso);
   Serial.print(F(", SCK=GPIO"));
-  Serial.print(SpiMode::currentSck);
+  Serial.print(currentSck);
   Serial.print(F(", CS=GPIO"));
-  Serial.print(SpiMode::currentCs);
+  Serial.print(currentCs);
   Serial.print(F(", Clock="));
-  Serial.println(SpiMode::currentClockSpeed);
+  Serial.println(currentClockSpeed);
 }
+
+struct SpiEvent {
+  uint8_t mosi;
+  uint8_t miso;
+  uint8_t type; // 0 = data, 1 = start, 2 = stop
+};
+
+static const uint16_t SPI_SNIFF_BUF_SIZE = 256;
+static volatile SpiEvent sniffBuf[SPI_SNIFF_BUF_SIZE];
+static volatile uint16_t sniffHead = 0;
+static volatile uint16_t sniffTail = 0;
+static volatile uint32_t sniffDropped = 0;
 
 static volatile uint8_t sniffMosiAccum = 0;
 static volatile uint8_t sniffMisoAccum = 0;
 static volatile int sniffBitCount = 0;
-static volatile bool sniffByteReady = false;
-static volatile uint8_t sniffCapturedMosi = 0;
-static volatile uint8_t sniffCapturedMiso = 0;
 static volatile bool sniffTransactionActive = false;
-static volatile bool sniffStartDetected = false;
-static volatile bool sniffStopDetected = false;
+
+static inline __attribute__((always_inline)) void pushSpiEvent(uint8_t mosi, uint8_t miso, uint8_t type) {
+  uint16_t head = sniffHead;
+  uint16_t next = (head + 1) & (SPI_SNIFF_BUF_SIZE - 1);
+  if (next == sniffTail) {
+    sniffDropped = sniffDropped + 1;
+    return;
+  }
+  sniffBuf[head].mosi = mosi;
+  sniffBuf[head].miso = miso;
+  sniffBuf[head].type = type;
+  sniffHead = next;
+}
 
 static void IRAM_ATTR sniffSckRising() {
   if (!sniffTransactionActive) return;
-  int mosi = digitalRead(SpiMode::currentMosi) ? 1 : 0;
-  int miso = digitalRead(SpiMode::currentMiso) ? 1 : 0;
+  int mosi = PinUtils::fastDigitalRead(currentMosi) ? 1 : 0;
+  int miso = PinUtils::fastDigitalRead(currentMiso) ? 1 : 0;
   sniffMosiAccum = (sniffMosiAccum << 1) | mosi;
   sniffMisoAccum = (sniffMisoAccum << 1) | miso;
   sniffBitCount = sniffBitCount + 1;
   if (sniffBitCount == 8) {
-    sniffCapturedMosi = sniffMosiAccum;
-    sniffCapturedMiso = sniffMisoAccum;
-    sniffByteReady = true;
+    pushSpiEvent(sniffMosiAccum, sniffMisoAccum, 0);
     sniffBitCount = 0;
     sniffMosiAccum = 0;
     sniffMisoAccum = 0;
@@ -117,50 +138,47 @@ static void IRAM_ATTR sniffSckRising() {
 }
 
 static void IRAM_ATTR sniffCsChange() {
-  int cs = digitalRead(SpiMode::currentCs);
+  int cs = PinUtils::fastDigitalRead(currentCs);
+  sniffBitCount = 0;
+  sniffMosiAccum = 0;
+  sniffMisoAccum = 0;
   if (cs == LOW) {
     sniffTransactionActive = true;
-    sniffStartDetected = true;
-    sniffBitCount = 0;
-    sniffMosiAccum = 0;
-    sniffMisoAccum = 0;
+    pushSpiEvent(0, 0, 1);
   } else {
     sniffTransactionActive = false;
-    sniffStopDetected = true;
-    sniffBitCount = 0;
-    sniffMosiAccum = 0;
-    sniffMisoAccum = 0;
+    pushSpiEvent(0, 0, 2);
   }
 }
 
 static void cmdSniff() {
   Serial.print(F("SPI Sniffing on MOSI=GPIO"));
-  Serial.print(SpiMode::currentMosi);
+  Serial.print(currentMosi);
   Serial.print(F(", MISO=GPIO"));
-  Serial.print(SpiMode::currentMiso);
+  Serial.print(currentMiso);
   Serial.print(F(", SCK=GPIO"));
-  Serial.print(SpiMode::currentSck);
+  Serial.print(currentSck);
   Serial.print(F(", CS=GPIO"));
-  Serial.println(SpiMode::currentCs);
-  Serial.println(F("NOTE: Passive SPI sniffing on ESP32 may be unreliable at higher speeds."));
+  Serial.println(currentCs);
+  Serial.println(F("NOTE: Buffered (256 events); very fast bursts may still drop events."));
 
   SPI.end();
 
-  pinMode(SpiMode::currentMosi, INPUT);
-  pinMode(SpiMode::currentMiso, INPUT);
-  pinMode(SpiMode::currentSck, INPUT);
-  pinMode(SpiMode::currentCs, INPUT);
+  pinMode(currentMosi, INPUT);
+  pinMode(currentMiso, INPUT);
+  pinMode(currentSck, INPUT);
+  pinMode(currentCs, INPUT);
 
   sniffTransactionActive = false;
-  sniffStartDetected = false;
-  sniffStopDetected = false;
-  sniffByteReady = false;
   sniffBitCount = 0;
   sniffMosiAccum = 0;
   sniffMisoAccum = 0;
+  sniffHead = 0;
+  sniffTail = 0;
+  sniffDropped = 0;
 
-  attachInterrupt(digitalPinToInterrupt(SpiMode::currentSck), sniffSckRising, RISING);
-  attachInterrupt(digitalPinToInterrupt(SpiMode::currentCs), sniffCsChange, CHANGE);
+  attachInterrupt(digitalPinToInterrupt(currentSck), sniffSckRising, RISING);
+  attachInterrupt(digitalPinToInterrupt(currentCs), sniffCsChange, CHANGE);
 
   Serial.println(F("╔══════════════════════════════════════════════╗"));
   Serial.println(F("║ Waiting for SPI traffic...                   ║"));
@@ -171,28 +189,42 @@ static void cmdSniff() {
       Serial.read();
       break;
     }
-    if (sniffStartDetected) {
-      Serial.println(F("[START]"));
-      sniffStartDetected = false;
+    bool drained = false;
+    while (sniffTail != sniffHead) {
+      drained = true;
+      uint16_t tail = sniffTail;
+      uint8_t mosiVal = sniffBuf[tail].mosi;
+      uint8_t misoVal = sniffBuf[tail].miso;
+      uint8_t type = sniffBuf[tail].type;
+      sniffTail = (tail + 1) & (SPI_SNIFF_BUF_SIZE - 1);
+
+      if (type == 1) {
+        Serial.println(F("[START]"));
+      } else if (type == 2) {
+        Serial.println(F("[STOP]"));
+      } else {
+        Serial.print(F("MOSI: 0x"));
+        printHexByte(mosiVal);
+        Serial.print(F("  MISO: 0x"));
+        printHexByte(misoVal);
+        Serial.println();
+      }
     }
-    if (sniffStopDetected) {
-      Serial.println(F("[STOP]"));
-      sniffStopDetected = false;
+    if (!drained) {
+      delay(1);
     }
-    if (sniffByteReady) {
-      sniffByteReady = false;
-      Serial.print(F("MOSI: 0x"));
-      printHexByte(sniffCapturedMosi);
-      Serial.print(F("  MISO: 0x"));
-      printHexByte(sniffCapturedMiso);
-      Serial.println();
-    }
-    delay(1);
   }
 
-  detachInterrupt(digitalPinToInterrupt(SpiMode::currentSck));
-  detachInterrupt(digitalPinToInterrupt(SpiMode::currentCs));
-  SPI.begin(SpiMode::currentSck, SpiMode::currentMiso, SpiMode::currentMosi, SpiMode::currentCs);
+  detachInterrupt(digitalPinToInterrupt(currentSck));
+  detachInterrupt(digitalPinToInterrupt(currentCs));
+  noInterrupts();
+  uint32_t dropped = sniffDropped;
+  interrupts();
+  if (dropped > 0) {
+    Serial.print(F("Dropped events: "));
+    Serial.println(dropped);
+  }
+  SPI.begin(currentSck, currentMiso, currentMosi, currentCs);
 }
 
 static void printSpiHelp() {
@@ -207,13 +239,25 @@ static void printSpiHelp() {
 
 void SpiMode::begin() {
   Preferences prefs;
-  prefs.begin("nexus_spi", false);
+  prefs.begin("nexus_spi", true);
   if (prefs.isKey("mosi")) {
-    currentMosi = prefs.getInt("mosi", PIN_SPI_MOSI);
-    currentMiso = prefs.getInt("miso", PIN_SPI_MISO);
-    currentSck = prefs.getInt("sck", PIN_SPI_SCK);
-    currentCs = prefs.getInt("cs", PIN_SPI_CS);
-    currentClockSpeed = prefs.getInt("clk", 1000000);
+    int mosi = prefs.getInt("mosi", PIN_SPI_MOSI);
+    int miso = prefs.getInt("miso", PIN_SPI_MISO);
+    int sck = prefs.getInt("sck", PIN_SPI_SCK);
+    int cs = prefs.getInt("cs", PIN_SPI_CS);
+    int clk = prefs.getInt("clk", 1000000);
+    if (PinUtils::isSafeNvsPin(mosi, true) && PinUtils::isSafeNvsPin(miso) &&
+        PinUtils::isSafeNvsPin(sck, true) && PinUtils::isSafeNvsPin(cs, true) &&
+        mosi != miso && mosi != sck && mosi != cs && miso != sck && miso != cs && sck != cs &&
+        clk >= 100000 && clk <= 40000000) {
+      currentMosi = mosi;
+      currentMiso = miso;
+      currentSck = sck;
+      currentCs = cs;
+      currentClockSpeed = clk;
+    } else {
+      Serial.println(F("[SPI] Invalid saved NVS config; using defaults."));
+    }
   }
   prefs.end();
   SPI.begin(currentSck, currentMiso, currentMosi, currentCs);

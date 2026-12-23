@@ -1,24 +1,12 @@
 #include <Arduino.h>
 #include "DioMode.h"
 #include "../CommandLine.h"
+#include "../PinUtils.h"
 
-static bool isValidEsp32Pin(int pin) {
-  int validPins[] = {0, 1, 2, 3, 4, 5, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 32, 33, 34, 35, 36, 39};
-  for (int i = 0; i < 26; i++) {
-    if (validPins[i] == pin) return true;
-  }
-  return false;
-}
-
-static int readPin() {
-  int pin = CommandLine::readInt(0, 39);
+static int readPin(bool requireOutput = false) {
+  int pin = PinUtils::readValidPin(requireOutput);
   if (pin == -1) return -1;
-  if (!isValidEsp32Pin(pin)) {
-    Serial.print("Invalid pin: GPIO");
-    Serial.print(pin);
-    Serial.println(" does not exist on ESP32 DevKit.");
-    return -1;
-  }
+  if (!PinUtils::confirmRestrictedPin(pin)) return -1;
   return pin;
 }
 
@@ -38,44 +26,6 @@ static int readFreq() {
   int val = CommandLine::readInt(1, 40000);
   if (val == -1) return -1;
   return val;
-}
-
-static bool isPinRestricted(int pin) {
-  if (pin >= 6 && pin <= 11) return true;
-  if (pin >= 34 && pin <= 39) return true;
-  if (pin == 0 || pin == 1 || pin == 3) return true;
-  return false;
-}
-
-static bool confirmRestrictedPin(int pin) {
-  if (!isPinRestricted(pin)) return true;
-
-  const char* reason = "";
-  if (pin >= 6 && pin <= 11) reason = "Internal flash pin";
-  else if (pin == 0) reason = "Boot pin";
-  else if (pin == 1) reason = "UART TX pin";
-  else if (pin == 3) reason = "UART RX pin";
-  else if (pin >= 34 && pin <= 39) reason = "Input-only pin";
-
-  Serial.print("Warning: GPIO");
-  Serial.print(pin);
-  Serial.print(" (");
-  Serial.print(reason);
-  Serial.println(")");
-  Serial.print("Continue anyway? (y/n): ");
-  CommandLine::flushSerialInput();
-
-  while (true) {
-    while (!Serial.available()) { delay(10); }
-    char c = Serial.read();
-    if (c == 'y' || c == 'Y') {
-      Serial.println('y');
-      return true;
-    } else if (c == 'n' || c == 'N' || c == 'e' || c == 'E') {
-      Serial.println(c);
-      return false;
-    }
-  }
 }
 
 static int promptState() {
@@ -148,10 +98,9 @@ static void printPins() {
 }
 
 static void cmdRead() {
-  Serial.print("Pin number: ");
+  Serial.print(F("Pin number: "));
   int pin = readPin();
   if (pin == -1) return;
-  if (!confirmRestrictedPin(pin)) return;
 
   int state = digitalRead(pin);
   Serial.print("GPIO");
@@ -161,10 +110,9 @@ static void cmdRead() {
 }
 
 static void cmdSet() {
-  Serial.print("Pin number: ");
-  int pin = readPin();
+  Serial.print(F("Pin number: "));
+  int pin = readPin(true);
   if (pin == -1) return;
-  if (!confirmRestrictedPin(pin)) return;
 
   int state = promptState();
   if (state == -1) return;
@@ -178,13 +126,18 @@ static void cmdSet() {
 }
 
 static void cmdConfig() {
-  Serial.print("Pin number: ");
+  Serial.print(F("Pin number: "));
   int pin = readPin();
   if (pin == -1) return;
-  if (!confirmRestrictedPin(pin)) return;
 
   int mode = promptPinMode();
   if (mode == -1) return;
+  if (mode == OUTPUT && PinUtils::isInputOnlyPin(pin)) {
+    Serial.print(F("Error: GPIO"));
+    Serial.print(pin);
+    Serial.println(F(" is input-only and cannot drive outputs or internal pulls."));
+    return;
+  }
   pinMode(pin, mode);
 
   Serial.print("GPIO");
@@ -194,10 +147,9 @@ static void cmdConfig() {
 }
 
 static void cmdPwm() {
-  Serial.print("Pin number: ");
-  int pin = readPin();
+  Serial.print(F("Pin number: "));
+  int pin = readPin(true);
   if (pin == -1) return;
-  if (!confirmRestrictedPin(pin)) return;
 
   Serial.print("Frequency (Hz): ");
   int freq = readFreq();
@@ -231,15 +183,9 @@ static void cmdScan() {
   for (int i = 0; i < (int)(sizeof(safePins) / sizeof(safePins[0])); i++) {
     int pin = safePins[i];
     int state = digitalRead(pin);
-    uint32_t enable;
-    if (pin < 32) {
-      enable = REG_READ(GPIO_ENABLE_REG);
-    } else {
-      enable = REG_READ(GPIO_ENABLE1_REG);
-      pin -= 32;
-    }
-    bool isOutput = (enable >> pin) & 1;
-    pin = safePins[i];
+    uint32_t enable = (pin < 32) ? REG_READ(GPIO_ENABLE_REG) : REG_READ(GPIO_ENABLE1_REG);
+    int bit = (pin < 32) ? pin : (pin - 32);
+    bool isOutput = (enable >> bit) & 1;
 
     String pinStr = "GPIO";
     if (pin < 10) pinStr += " ";
@@ -267,10 +213,9 @@ static void cmdScan() {
 }
 
 static void cmdSniff() {
-  Serial.print("Pin number: ");
+  Serial.print(F("Pin number: "));
   int pin = readPin();
   if (pin == -1) return;
-  if (!confirmRestrictedPin(pin)) return;
 
   Serial.print("Sniffing GPIO");
   Serial.print(pin);
@@ -301,10 +246,9 @@ static void cmdSniff() {
 }
 
 static void cmdToggle() {
-  Serial.print("Pin number: ");
-  int pin = readPin();
+  Serial.print(F("Pin number: "));
+  int pin = readPin(true);
   if (pin == -1) return;
-  if (!confirmRestrictedPin(pin)) return;
 
   Serial.print("Interval (ms): ");
   int interval = readInterval();
@@ -336,10 +280,9 @@ static void cmdToggle() {
 }
 
 static void cmdPulse() {
-  Serial.print("Pin number: ");
-  int pin = readPin();
+  Serial.print(F("Pin number: "));
+  int pin = readPin(true);
   if (pin == -1) return;
-  if (!confirmRestrictedPin(pin)) return;
 
   Serial.print("Duration (ms): ");
   int duration = readInterval();
@@ -359,48 +302,54 @@ static void cmdPulse() {
   Serial.println(" LOW — pulse complete.");
 }
 
-static volatile int edgeCount = 0;
+static volatile uint32_t edgeCount = 0;
 
 static void IRAM_ATTR isrRising() {
   edgeCount = edgeCount + 1;
 }
 
 static void cmdMeasure() {
-  Serial.print("Pin number: ");
+  Serial.print(F("Pin number: "));
   int pin = readPin();
   if (pin == -1) return;
-  if (!confirmRestrictedPin(pin)) return;
 
   Serial.print("Measuring frequency on GPIO");
   Serial.println(pin);
   Serial.println("Press any key to stop.");
 
-  while (true) {
-    if (Serial.available()) {
-      Serial.read();
-      break;
-    }
-
+  bool stopped = false;
+  while (!stopped) {
+    noInterrupts();
     edgeCount = 0;
+    interrupts();
     attachInterrupt(digitalPinToInterrupt(pin), isrRising, RISING);
 
     unsigned long start = millis();
     while (millis() - start < 1000) {
+      if (Serial.available()) {
+        Serial.read();
+        stopped = true;
+        break;
+      }
       delay(10);
     }
 
     detachInterrupt(digitalPinToInterrupt(pin));
+    if (stopped) break;
 
-    Serial.print(edgeCount);
+    noInterrupts();
+    uint32_t count = edgeCount;
+    interrupts();
+
+    Serial.print(count);
     Serial.println(" Hz");
   }
 }
 
 static void cmdPullup() {
-  Serial.print("Pin number: ");
-  int pin = readPin();
+  Serial.print(F("Pin number: "));
+  int pin = readPin(true);
   if (pin == -1) return;
-  if (!confirmRestrictedPin(pin)) return;
 
   pinMode(pin, INPUT_PULLUP);
   Serial.print("GPIO");
@@ -409,10 +358,9 @@ static void cmdPullup() {
 }
 
 static void cmdPulldown() {
-  Serial.print("Pin number: ");
-  int pin = readPin();
+  Serial.print(F("Pin number: "));
+  int pin = readPin(true);
   if (pin == -1) return;
-  if (!confirmRestrictedPin(pin)) return;
 
   pinMode(pin, INPUT_PULLDOWN);
   Serial.print("GPIO");
@@ -421,11 +369,11 @@ static void cmdPulldown() {
 }
 
 static void cmdReset() {
-  Serial.print("Pin number: ");
+  Serial.print(F("Pin number: "));
   int pin = readPin();
   if (pin == -1) return;
-  if (!confirmRestrictedPin(pin)) return;
 
+  ledcDetach(pin);
   pinMode(pin, INPUT);
   Serial.print("GPIO");
   Serial.print(pin);

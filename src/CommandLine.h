@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdint.h>
 #include <WString.h>
 
 namespace CommandLine {
@@ -9,7 +10,7 @@ namespace CommandLine {
   String readInput();
   bool isAbortCommand(const String& s);
   int readInt(int minVal, int maxVal);
+  void printHexByte(uint8_t b);
 
   extern String currentMode;
-  extern String currentShell;
 }

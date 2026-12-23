@@ -2,8 +2,9 @@
 #include <Wire.h>
 #include <Preferences.h>
 #include "I2cMode.h"
-#include "config.h"
+#include "../config.h"
 #include "../CommandLine.h"
+#include "../PinUtils.h"
 
 static int currentSda = PIN_I2C_SDA;
 static int currentScl = PIN_I2C_SCL;
@@ -71,10 +72,7 @@ static int readSpeed() {
   }
 }
 
-static void printHexByte(uint8_t b) {
-  if (b < 0x10) Serial.print("0");
-  Serial.print(b, HEX);
-}
+using CommandLine::printHexByte;
 
 static void cmdScan() {
   Serial.println(F("Scanning I2C bus..."));
@@ -123,14 +121,18 @@ static void cmdConfig() {
   Serial.print("SDA pin (current GPIO");
   Serial.print(currentSda);
   Serial.print("): ");
-  int sda = CommandLine::readInt(0, 39);
-  if (sda == -1) return;
+  int sda = PinUtils::readValidPin(true);
+  if (sda == -1 || !PinUtils::confirmRestrictedPin(sda)) return;
 
   Serial.print("SCL pin (current GPIO");
   Serial.print(currentScl);
   Serial.print("): ");
-  int scl = CommandLine::readInt(0, 39);
-  if (scl == -1) return;
+  int scl = PinUtils::readValidPin(true);
+  if (scl == -1 || !PinUtils::confirmRestrictedPin(scl)) return;
+  if (sda == scl) {
+    Serial.println(F("Error: SDA and SCL must be different pins."));
+    return;
+  }
 
   Serial.print("Clock speed (current ");
   Serial.print(currentSpeed);
@@ -182,23 +184,29 @@ static void cmdRead() {
 
   Wire.beginTransmission(devAddr);
   Wire.write(regAddr);
-  uint8_t error = Wire.endTransmission();
+  uint8_t error = Wire.endTransmission(false);
   if (error != 0) {
     Serial.print(F("I2C error: "));
     Serial.println(error);
     return;
   }
 
-  delay(10);
-  Wire.requestFrom(devAddr, numBytes);
+  uint8_t received = Wire.requestFrom((uint8_t)devAddr, (uint8_t)numBytes);
   Serial.print(F("Read: "));
-  for (int i = 0; i < numBytes; i++) {
+  for (uint8_t i = 0; i < received; i++) {
     if (Wire.available()) {
       uint8_t b = Wire.read();
       Serial.print("0x");
       printHexByte(b);
       Serial.print(" ");
     }
+  }
+  if (received < numBytes) {
+    Serial.print(F("("));
+    Serial.print(received);
+    Serial.print(F("/"));
+    Serial.print(numBytes);
+    Serial.print(F(" bytes)"));
   }
   Serial.println();
 }
@@ -260,7 +268,7 @@ static void cmdDump() {
       int reg = base + col;
       Wire.beginTransmission(devAddr);
       Wire.write(reg);
-      uint8_t err = Wire.endTransmission();
+      uint8_t err = Wire.endTransmission(false);
       if (err == 0) {
         Wire.requestFrom(devAddr, (uint8_t)1);
         if (Wire.available()) {
@@ -313,7 +321,7 @@ static void cmdMonitor() {
     }
     Wire.beginTransmission(devAddr);
     Wire.write(regAddr);
-    uint8_t err = Wire.endTransmission();
+    uint8_t err = Wire.endTransmission(false);
     if (err == 0) {
       Wire.requestFrom(devAddr, (uint8_t)1);
       if (Wire.available()) {
@@ -378,46 +386,62 @@ static void cmdRecover() {
   }
 }
 
+struct I2cEvent {
+  uint8_t byte;
+  uint8_t ack : 1;
+  uint8_t isStop : 1;
+};
+
+static const uint16_t I2C_SNIFF_BUF_SIZE = 256;
+static volatile I2cEvent sniffBuf[I2C_SNIFF_BUF_SIZE];
+static volatile uint16_t sniffHead = 0;
+static volatile uint16_t sniffTail = 0;
+static volatile uint32_t sniffDropped = 0;
+
 static volatile uint8_t sniffByte = 0;
 static volatile int sniffBitCount = 0;
-static volatile bool sniffByteReady = false;
-static volatile uint8_t sniffCapturedByte = 0;
-static volatile bool sniffCapturedAck = false;
 static volatile bool sniffStartDetected = false;
-static volatile bool sniffStopDetected = false;
 static int sniffSdaPin = -1;
 static int sniffSclPin = -1;
 
+static inline __attribute__((always_inline)) void pushI2cEvent(uint8_t b, uint8_t ack, uint8_t isStop) {
+  uint16_t head = sniffHead;
+  uint16_t next = (head + 1) & (I2C_SNIFF_BUF_SIZE - 1);
+  if (next == sniffTail) {
+    sniffDropped = sniffDropped + 1;
+    return;
+  }
+  sniffBuf[head].byte = b;
+  sniffBuf[head].ack = ack;
+  sniffBuf[head].isStop = isStop;
+  sniffHead = next;
+}
+
 static void IRAM_ATTR sniffSdaChange() {
-  int sda = digitalRead(sniffSdaPin);
-  int scl = digitalRead(sniffSclPin);
+  int sda = PinUtils::fastDigitalRead(sniffSdaPin);
+  int scl = PinUtils::fastDigitalRead(sniffSclPin);
   if (scl == HIGH) {
     if (sda == LOW && !sniffStartDetected) {
       sniffStartDetected = true;
-      sniffStopDetected = false;
       sniffByte = 0;
       sniffBitCount = 0;
-      sniffByteReady = false;
     } else if (sda == HIGH && sniffStartDetected) {
-      sniffStopDetected = true;
       sniffStartDetected = false;
       sniffByte = 0;
       sniffBitCount = 0;
-      sniffByteReady = false;
+      pushI2cEvent(0, 0, 1);
     }
   }
 }
 
 static void IRAM_ATTR sniffSclRising() {
-  if (!sniffStartDetected || sniffStopDetected) return;
-  int sda = digitalRead(sniffSdaPin);
+  if (!sniffStartDetected) return;
+  int sda = PinUtils::fastDigitalRead(sniffSdaPin);
   if (sniffBitCount < 8) {
     sniffByte = (sniffByte << 1) | (sda ? 1 : 0);
     sniffBitCount = sniffBitCount + 1;
   } else {
-    sniffCapturedByte = sniffByte;
-    sniffCapturedAck = (sda == 0);
-    sniffByteReady = true;
+    pushI2cEvent(sniffByte, sda == 0 ? 1 : 0, 0);
     sniffBitCount = 0;
     sniffByte = 0;
   }
@@ -432,16 +456,17 @@ static void cmdSniff() {
   Serial.print(F(", SCL=GPIO"));
   Serial.print(sniffSclPin);
   Serial.println(F(" (INPUT). Press any key to stop."));
-  Serial.println(F("NOTE: Passive sniffing on ESP32 may be unreliable at higher speeds."));
+  Serial.println(F("NOTE: Buffered (256 events); very fast bursts may still drop events."));
 
   pinMode(sniffSdaPin, INPUT);
   pinMode(sniffSclPin, INPUT);
 
   sniffStartDetected = false;
-  sniffStopDetected = false;
   sniffByte = 0;
   sniffBitCount = 0;
-  sniffByteReady = false;
+  sniffHead = 0;
+  sniffTail = 0;
+  sniffDropped = 0;
 
   attachInterrupt(digitalPinToInterrupt(sniffSdaPin), sniffSdaChange, CHANGE);
   attachInterrupt(digitalPinToInterrupt(sniffSclPin), sniffSclRising, RISING);
@@ -455,25 +480,37 @@ static void cmdSniff() {
       Serial.read();
       break;
     }
-    if (sniffStopDetected) {
-      Serial.println(F("[STOP]"));
-      sniffStopDetected = false;
-    }
-    if (sniffByteReady) {
-      sniffByteReady = false;
-      Serial.print(F("0x"));
-      printHexByte(sniffCapturedByte);
-      if (sniffCapturedAck) {
-        Serial.print(F("[ACK] "));
+    bool drained = false;
+    while (sniffTail != sniffHead) {
+      drained = true;
+      uint16_t tail = sniffTail;
+      uint8_t byteVal = sniffBuf[tail].byte;
+      uint8_t ackVal = sniffBuf[tail].ack;
+      uint8_t isStop = sniffBuf[tail].isStop;
+      sniffTail = (tail + 1) & (I2C_SNIFF_BUF_SIZE - 1);
+
+      if (isStop) {
+        Serial.println(F("[STOP]"));
       } else {
-        Serial.print(F("[NACK] "));
+        Serial.print(F("0x"));
+        printHexByte(byteVal);
+        Serial.print(ackVal ? F("[ACK] ") : F("[NACK] "));
       }
     }
-    delay(1);
- }
+    if (!drained) {
+      delay(1);
+    }
+  }
 
   detachInterrupt(digitalPinToInterrupt(sniffSdaPin));
   detachInterrupt(digitalPinToInterrupt(sniffSclPin));
+  noInterrupts();
+  uint32_t dropped = sniffDropped;
+  interrupts();
+  if (dropped > 0) {
+    Serial.print(F("\nDropped events: "));
+    Serial.println(dropped);
+  }
   Wire.begin(currentSda, currentScl, currentSpeed);
 }
 
@@ -495,11 +532,19 @@ static void printI2cHelp() {
 
 void I2cMode::begin() {
   Preferences prefs;
-  prefs.begin("nexus_i2c", false);
+  prefs.begin("nexus_i2c", true);
   if (prefs.isKey("sda")) {
-    currentSda = prefs.getInt("sda", PIN_I2C_SDA);
-    currentScl = prefs.getInt("scl", PIN_I2C_SCL);
-    currentSpeed = prefs.getInt("speed", 100000);
+    int sda = prefs.getInt("sda", PIN_I2C_SDA);
+    int scl = prefs.getInt("scl", PIN_I2C_SCL);
+    int speed = prefs.getInt("speed", 100000);
+    if (PinUtils::isSafeNvsPin(sda, true) && PinUtils::isSafeNvsPin(scl, true) && sda != scl &&
+        (speed == 100000 || speed == 400000 || speed == 1000000)) {
+      currentSda = sda;
+      currentScl = scl;
+      currentSpeed = speed;
+    } else {
+      Serial.println(F("[I2C] Invalid saved NVS config; using defaults."));
+    }
   }
   prefs.end();
   Wire.begin(currentSda, currentScl, currentSpeed);

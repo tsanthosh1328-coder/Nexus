@@ -6,10 +6,15 @@
 #include "Modes/UartMode.h"
 
 String CommandLine::currentMode = "";
-String CommandLine::currentShell = "";
 
 static String inputBuffer;
 static unsigned long inputStartTime = 0;
+static const size_t MAX_INPUT_LEN = 256;
+
+void CommandLine::printHexByte(uint8_t b) {
+  if (b < 0x10) Serial.print('0');
+  Serial.print(b, HEX);
+}
 
 void CommandLine::flushSerialInput() {
   while (Serial.available()) {
@@ -42,8 +47,10 @@ String CommandLine::readInput() {
         Serial.print(F("\b \b"));
       }
     } else if (c >= 32 && c <= 126) {
-      line += c;
-      Serial.print(c);
+      if (line.length() < MAX_INPUT_LEN) {
+        line += c;
+        Serial.print(c);
+      }
     }
   }
 }
@@ -60,36 +67,32 @@ int CommandLine::readInt(int minVal, int maxVal) {
     String line = readInput();
     if (isAbortCommand(line)) return -1;
     line.trim();
-    bool ok = line.length() > 0;
-    for (int i = 0; i < (int)line.length(); i++) {
-      if (!isDigit(line[i])) { ok = false; break; }
+    if (line.length() > 0 && line.length() <= 10) {
+      long long val = 0;
+      bool ok = true;
+      for (int i = 0; i < (int)line.length(); i++) {
+        if (!isDigit(line[i])) { ok = false; break; }
+        val = val * 10 + (line[i] - '0');
+        if (val > maxVal) { ok = false; break; }
+      }
+      if (ok && val >= minVal && val <= maxVal) return (int)val;
     }
-    if (ok) {
-      int val = line.toInt();
-      if (val >= minVal && val <= maxVal) return val;
-    }
-    Serial.print("Enter ");
+    Serial.print(F("Enter "));
     Serial.print(minVal);
-    Serial.print("-");
+    Serial.print('-');
     Serial.print(maxVal);
-    Serial.print(": ");
+    Serial.print(F(": "));
   }
 }
 
 static void printPrompt() {
   CommandLine::flushSerialInput();
-  if (CommandLine::currentShell.length() > 0) {
-    Serial.print("nexus/");
+  if (CommandLine::currentMode.length() > 0) {
+    Serial.print(F("nexus/"));
     Serial.print(CommandLine::currentMode);
-    Serial.print("/");
-    Serial.print(CommandLine::currentShell);
-    Serial.print("> ");
-  } else if (CommandLine::currentMode.length() > 0) {
-    Serial.print("nexus/");
-    Serial.print(CommandLine::currentMode);
-    Serial.print("> ");
+    Serial.print(F("> "));
   } else {
-    Serial.print("nexus> ");
+    Serial.print(F("nexus> "));
   }
 }
 
@@ -110,6 +113,14 @@ static bool isValidMode(const String& name) {
          name == "dio";
 }
 
+static bool dispatchToMode(const String& mode, const String& cmd) {
+  if (mode == "dio") { DioMode::handle(cmd); return true; }
+  if (mode == "i2c") { I2cMode::handle(cmd); return true; }
+  if (mode == "spi") { SpiMode::handle(cmd); return true; }
+  if (mode == "uart") { UartMode::handle(cmd); return true; }
+  return false;
+}
+
 static void dispatchCommand(const String& cmd) {
   int spaceIdx = cmd.indexOf(' ');
   String command = (spaceIdx == -1) ? cmd : cmd.substring(0, spaceIdx);
@@ -118,23 +129,11 @@ static void dispatchCommand(const String& cmd) {
   command.toLowerCase();
 
   if (command == "help") {
-    if (CommandLine::currentMode.length() > 0) {
-      if (CommandLine::currentMode == "dio") {
-        DioMode::handle("help");
-      } else if (CommandLine::currentMode == "i2c") {
-        I2cMode::handle("help");
-      } else if (CommandLine::currentMode == "spi") {
-        SpiMode::handle("help");
-      } else if (CommandLine::currentMode == "uart") {
-        UartMode::handle("help");
-      }
-    } else {
+    if (!dispatchToMode(CommandLine::currentMode, "help")) {
       printGlobalHelp();
     }
   } else if (command == "exit") {
-    if (CommandLine::currentShell.length() > 0) {
-      CommandLine::currentShell = "";
-    } else if (CommandLine::currentMode.length() > 0) {
+    if (CommandLine::currentMode.length() > 0) {
       CommandLine::currentMode = "";
     } else {
       Serial.println(F("Already at root. Use Ctrl+C to exit the serial monitor."));
@@ -146,45 +145,16 @@ static void dispatchCommand(const String& cmd) {
       args.toLowerCase();
       if (isValidMode(args)) {
         CommandLine::currentMode = args;
-        CommandLine::currentShell = "";
       } else {
         Serial.print(F("Invalid mode: "));
         Serial.print(args);
         Serial.println(F(". Valid modes: uart, i2c, spi, dio"));
       }
     }
-  } else {
-    if (CommandLine::currentMode.length() > 0) {
-      if (CommandLine::currentMode == "dio") {
-        DioMode::handle(command);
-      } else if (CommandLine::currentMode == "i2c") {
-        I2cMode::handle(command);
-      } else if (CommandLine::currentMode == "spi") {
-        SpiMode::handle(command);
-      } else if (CommandLine::currentMode == "uart") {
-        UartMode::handle(command);
-      } else {
-        String modeUpper = CommandLine::currentMode;
-        modeUpper.toUpperCase();
-        Serial.print("[");
-        Serial.print(modeUpper);
-        Serial.print("] ");
-        Serial.print(cmd);
-        Serial.println(" \xe2\x80\x94 not implemented yet.");
-      }
-    } else if (CommandLine::currentShell.length() > 0) {
-      String shellUpper = CommandLine::currentShell;
-      shellUpper.toUpperCase();
-      Serial.print("[");
-      Serial.print(shellUpper);
-      Serial.print("] ");
-      Serial.print(cmd);
-      Serial.println(" \xe2\x80\x94 not implemented yet.");
-    } else {
-      Serial.print("Unknown command: ");
-      Serial.print(cmd);
-      Serial.println(F(". Type 'help' for options."));
-    }
+  } else if (!dispatchToMode(CommandLine::currentMode, command)) {
+    Serial.print(F("Unknown command: "));
+    Serial.print(cmd);
+    Serial.println(F(". Type 'help' for options."));
   }
 }
 
@@ -229,11 +199,13 @@ void CommandLine::loop() {
         Serial.print(F("\b \b"));
       }
     } else if (c >= 32 && c <= 126) {
-      if (inputBuffer.length() == 0) {
-        inputStartTime = millis();
+      if (inputBuffer.length() < MAX_INPUT_LEN) {
+        if (inputBuffer.length() == 0) {
+          inputStartTime = millis();
+        }
+        inputBuffer += c;
+        Serial.print(c);
       }
-      inputBuffer += c;
-      Serial.print(c);
     }
   }
 

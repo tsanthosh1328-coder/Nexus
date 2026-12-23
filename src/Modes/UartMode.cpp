@@ -3,6 +3,7 @@
 #include "UartMode.h"
 #include "../config.h"
 #include "../CommandLine.h"
+#include "../PinUtils.h"
 
 HardwareSerial UartBus(2);
 
@@ -90,14 +91,18 @@ static void cmdConfig() {
   Serial.print(F("TX pin (current GPIO"));
   Serial.print(currentTx);
   Serial.print(F("): "));
-  int tx = CommandLine::readInt(0, 39);
-  if (tx == -1) return;
+  int tx = PinUtils::readValidPin(true);
+  if (tx == -1 || !PinUtils::confirmRestrictedPin(tx)) return;
 
   Serial.print(F("RX pin (current GPIO"));
   Serial.print(currentRx);
   Serial.print(F("): "));
-  int rx = CommandLine::readInt(0, 39);
-  if (rx == -1) return;
+  int rx = PinUtils::readValidPin();
+  if (rx == -1 || !PinUtils::confirmRestrictedPin(rx)) return;
+  if (tx == rx) {
+    Serial.println(F("Error: TX and RX must be different pins."));
+    return;
+  }
 
   Serial.print(F("Baud rate (current "));
   Serial.print(currentBaud);
@@ -172,29 +177,16 @@ static BaudTestResult testBaudRate(int baud) {
 }
 
 static void cmdScan() {
-  int savedTx = currentTx;
-  int savedRx = currentRx;
-  int savedBaud = currentBaud;
-  int savedParity = currentParity;
-  int savedStop = currentStopBits;
-  uint32_t savedConf = getSerialConfig(savedParity, savedStop);
-
   int rates[] = {9600, 19200, 38400, 57600, 115200, 4800, 2400};
-  int numRates = 7;
-  BaudTestResult results[7];
+  const int numRates = sizeof(rates) / sizeof(rates[0]);
+  BaudTestResult results[numRates];
 
   Serial.println(F("Scanning baud rates..."));
   for (int i = 0; i < numRates; i++) {
     results[i] = testBaudRate(rates[i]);
   }
 
-  UartBus.end();
-  UartBus.begin(savedBaud, savedConf, savedRx, savedTx);
-  currentTx = savedTx;
-  currentRx = savedRx;
-  currentBaud = savedBaud;
-  currentParity = savedParity;
-  currentStopBits = savedStop;
+  applyUart();
 
   const int C1 = 14, C2 = 16, C3 = 16;
 
@@ -240,17 +232,25 @@ static void cmdBridge() {
   Serial.println(F("Entering bridge mode. Type ~exit to quit."));
   while (UartBus.available()) UartBus.read();
 
-  String recent = "";
+  const char* exitSeq = "~exit";
+  const size_t exitLen = 5;
+  String escBuf = "";
 
   while (true) {
     while (Serial.available()) {
       char c = Serial.read();
-      UartBus.write(c);
-      recent += c;
-      if (recent.length() > 10) recent.remove(0, recent.length() - 10);
-      if (recent.endsWith("~exit\n") || recent.endsWith("~exit\r")) {
+      if (escBuf.length() == exitLen && (c == '\n' || c == '\r')) {
         Serial.println(F("Exiting bridge mode."));
         return;
+      }
+      if (escBuf.length() > 0 && (escBuf.length() == exitLen || c != exitSeq[escBuf.length()])) {
+        UartBus.print(escBuf);
+        escBuf = "";
+      }
+      if (escBuf.length() > 0 || c == '~') {
+        escBuf += c;
+      } else {
+        UartBus.write(c);
       }
     }
     while (UartBus.available()) {
@@ -271,7 +271,7 @@ static void cmdRead() {
 
   if (maxBytes == 0 && timeoutMs == 0) timeoutMs = 1000;
 
-  uint8_t buf[4096];
+  static uint8_t buf[4096];
   int total = 0;
   unsigned long start = millis();
 
@@ -302,13 +302,12 @@ static void cmdRead() {
 
     for (int j = 0; j < 16; j++) {
       if (i + j < total) {
-        if (buf[i + j] < 0x10) Serial.print("0");
-        Serial.print(buf[i + j], HEX);
-        Serial.print(" ");
+        CommandLine::printHexByte(buf[i + j]);
+        Serial.print(' ');
       } else {
         Serial.print(F("   "));
       }
-      if (j == 7) Serial.print(" ");
+      if (j == 7) Serial.print(' ');
     }
 
     Serial.print(F("  "));
@@ -333,6 +332,7 @@ static void cmdWrite() {
     if (CommandLine::isAbortCommand(text)) return;
 
     Serial.print(F("Append \\r\\n? (y/n): "));
+    CommandLine::flushSerialInput();
     while (true) {
       if (!Serial.available()) { delay(10); continue; }
       char c = Serial.read();
@@ -358,6 +358,7 @@ static void cmdWrite() {
     if (CommandLine::isAbortCommand(line)) return;
 
     int count = 0;
+    int invalid = 0;
     int start = 0;
     while (start < (int)line.length()) {
       while (start < (int)line.length() && line[start] == ' ') start++;
@@ -366,16 +367,33 @@ static void cmdWrite() {
       while (end < (int)line.length() && line[end] != ' ') end++;
       String byteStr = line.substring(start, end);
       byteStr.trim();
-      if (byteStr.length() > 0) {
-        int val = strtol(byteStr.c_str(), nullptr, 16);
+      if (byteStr.startsWith("0x") || byteStr.startsWith("0X")) {
+        byteStr = byteStr.substring(2);
+      }
+      bool ok = byteStr.length() > 0 && byteStr.length() <= 2;
+      for (int i = 0; ok && i < (int)byteStr.length(); i++) {
+        if (!isHexadecimalDigit(byteStr[i])) ok = false;
+      }
+      if (ok) {
+        long val = strtol(byteStr.c_str(), nullptr, 16);
         UartBus.write((uint8_t)(val & 0xFF));
         count++;
+      } else {
+        Serial.print(F("Skipping invalid hex token: "));
+        Serial.println(byteStr);
+        invalid++;
       }
       start = end;
     }
     Serial.print(F("Sent "));
     Serial.print(count);
-    Serial.println(F(" hex bytes."));
+    Serial.print(F(" hex bytes"));
+    if (invalid > 0) {
+      Serial.print(F(" ("));
+      Serial.print(invalid);
+      Serial.print(F(" skipped)"));
+    }
+    Serial.println(F("."));
   } else {
     Serial.println(F("Invalid mode. Use text or hex."));
   }
@@ -388,10 +406,8 @@ static void cmdPing() {
   if (UartBus.available()) {
     Serial.println(F("Device responded."));
     while (UartBus.available()) {
-      uint8_t b = UartBus.read();
-      if (b < 0x10) Serial.print("0");
-      Serial.print(b, HEX);
-      Serial.print(" ");
+      CommandLine::printHexByte(UartBus.read());
+      Serial.print(' ');
     }
     Serial.println();
   } else {
@@ -401,13 +417,23 @@ static void cmdPing() {
 
 void UartMode::begin() {
   Preferences prefs;
-  prefs.begin("nexus_uart", false);
+  prefs.begin("nexus_uart", true);
   if (prefs.isKey("tx")) {
-    currentTx = prefs.getInt("tx", PIN_UART_TX);
-    currentRx = prefs.getInt("rx", PIN_UART_RX);
-    currentBaud = prefs.getInt("baud", 9600);
-    currentParity = prefs.getInt("parity", 0);
-    currentStopBits = prefs.getInt("stop", 1);
+    int tx = prefs.getInt("tx", PIN_UART_TX);
+    int rx = prefs.getInt("rx", PIN_UART_RX);
+    int baud = prefs.getInt("baud", 9600);
+    int parity = prefs.getInt("parity", 0);
+    int stop = prefs.getInt("stop", 1);
+    if (PinUtils::isSafeNvsPin(tx, true) && PinUtils::isSafeNvsPin(rx) && tx != rx &&
+        baud >= 300 && baud <= 115200 && parity >= 0 && parity <= 2 && (stop == 1 || stop == 2)) {
+      currentTx = tx;
+      currentRx = rx;
+      currentBaud = baud;
+      currentParity = parity;
+      currentStopBits = stop;
+    } else {
+      Serial.println(F("[UART] Invalid saved NVS config; using defaults."));
+    }
   }
   prefs.end();
   applyUart();

@@ -39,8 +39,14 @@ Full command reference: see [MANUAL.md](MANUAL.md)
 ## Requirements
 
 - ESP32 DevKit (WROOM-32)
-- PlatformIO
+- PlatformIO (builds against pinned `pioarduino/platform-espressif32` `55.03.39` / Arduino-ESP32 `3.3.9`)
 - Serial monitor (115200 baud)
+
+## Highlights
+
+- **Cross-mode pin safety**: Shared ESP32 DevKit validation across DIO, I2C, SPI, and UART (warns on restricted pins, blocks input-only GPIOs for outputs/pulls, rejects duplicate pins, and validates saved NVS configs on boot)
+- **Buffered passive sniffing**: 256-event ring buffers with IRAM-safe direct GPIO register reads and dropped-event reporting for both I2C and SPI
+- **Bus correctness**: I2C repeated-START register reads, short-read reporting, strict hex validation on UART writes, and clean `~exit` escape buffering in UART bridge mode
 
 ## Flash
 
