@@ -408,6 +408,11 @@ static void cmdPing() {
   }
 }
 
+void UartMode::printConfig() {
+  Serial.print(F("UART: "));
+  printCurrentConfig();
+}
+
 void UartMode::begin() {
   PlatformHal::UartConfig cfg;
   if (PlatformHal::loadUartConfig(cfg)) {

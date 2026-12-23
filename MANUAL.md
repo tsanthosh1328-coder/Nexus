@@ -18,7 +18,7 @@ nexus/i2c>          inside a mode
 
 | Command       | Description                          |
 |----------------|---------------------------------------|
-| `mode <name>`  | Switch to a mode (`dio`, `i2c`, `uart`, `spi`) |
+| `mode <name>`  | Switch to a mode (`dio`, `i2c`, `uart`, `spi`, `adc`, `sys`) |
 | `help`         | Show help for the current context     |
 | `exit`         | Go back one level (mode → global)     |
 
@@ -98,19 +98,49 @@ Tools for talking to, bridging, and probing UART devices.
 
 ## SPI Mode
 
-Foundation for configuring and observing an SPI bus.
+Tools for configuring, transferring data on, and observing an SPI bus.
 
-| Submode   | Description                              |
-|-----------|--------------------------------------------|
-| `config`  | Set MOSI, MISO, SCK, CS pins, and clock speed |
-| `save`    | Persist the current SPI config to flash    |
-| `sniff`   | Passively monitor traffic on the SPI bus   |
+| Submode    | Description                                          |
+|------------|------------------------------------------------------|
+| `config`   | Set MOSI, MISO, SCK, CS pins, and clock speed        |
+| `mode`     | Set SPI mode (`0`–`3` CPOL/CPHA) and bit order (`MSB`/`LSB`) |
+| `save`     | Persist the current SPI config (incl. mode/order) to flash |
+| `transfer` | Full-duplex hex transfer — prints both TX and RX bytes |
+| `read`     | Read 1–256 bytes using a configurable dummy byte (hex + ASCII) |
+| `write`    | Write hex bytes out on SPI                           |
+| `sniff`    | Passively monitor traffic on the SPI bus             |
 
-`config` applies settings for the current session only — use `save` to persist them across reboots.
-
-SPI mode currently has no chip-specific shells (flash, EEPROM, SD). It's kept as a tested foundation — `config`/`save`/`sniff` are ready to support a chip-specific shell whenever one is actually needed.
+`config` and `mode` apply for the current session only — use `save` to persist them across reboots.
 
 `sniff` runs continuously and stops on any keypress.
+
+---
+
+## ADC Mode
+
+Analog voltage probing for quick rail/sensor checks.
+
+| Submode   | Description                                            |
+|-----------|--------------------------------------------------------|
+| `read`    | Read raw value and voltage (`mV` / `V`) from an ADC pin |
+| `monitor` | Stream readings continuously with `min`/`max`/`avg` summary on stop |
+| `scan`    | Read all ADC-capable pins on the current board         |
+
+`monitor` runs continuously and stops on any keypress.
+
+---
+
+## SYS Mode
+
+System diagnostics and configuration management.
+
+| Submode        | Description                                            |
+|----------------|--------------------------------------------------------|
+| `info`         | Show chip, CPU clock, free heap (ESP32), flash size, and uptime |
+| `pins`         | Print the active UART, I2C, and SPI pin/settings summary |
+| `config reset` | Wipe saved UART/I2C/SPI configs from flash (NVS/EEPROM) |
+| `wipe`         | Alias for `config reset`                               |
+| `reset`        | Reboot the board (with `y/n` confirmation)             |
 
 ---
 

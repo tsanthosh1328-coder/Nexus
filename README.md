@@ -30,7 +30,9 @@ Nexus eliminates the write-flash-test loop for hardware exploration. Instead of 
 | **DIO**  | read, set, config, pwm, scan, sniff, toggle, pulse, measure, pullup, pulldown, reset, pins |
 | **I2C**  | scan, config, save, read, write, dump, monitor, recover, sniff |
 | **UART** | config, save, scan, bridge, read, write, ping |
-| **SPI**  | config, save, sniff |
+| **SPI**  | config, mode, save, transfer, read, write, sniff |
+| **ADC**  | read, monitor, scan |
+| **SYS**  | info, pins, config reset, wipe, reset |
 
 Full command reference: see [MANUAL.md](MANUAL.md)
 

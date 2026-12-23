@@ -523,6 +523,16 @@ static void printI2cHelp() {
   Serial.println(F("╚══════════════╩════════════════════════════════════╝"));
 }
 
+void I2cMode::printConfig() {
+  Serial.print(F("I2C:  SDA="));
+  Serial.print(PlatformHal::pinName(currentSda));
+  Serial.print(F(", SCL="));
+  Serial.print(PlatformHal::pinName(currentScl));
+  Serial.print(F(", "));
+  Serial.print(currentSpeed);
+  Serial.println(F(" Hz"));
+}
+
 void I2cMode::begin() {
   PlatformHal::I2cConfig cfg;
   if (PlatformHal::loadI2cConfig(cfg)) {

@@ -37,6 +37,8 @@ namespace PlatformHal {
     int sck;
     int cs;
     int clockSpeed;
+    int mode;
+    int msbFirst;
   };
 
   // Pin helpers
@@ -50,6 +52,13 @@ namespace PlatformHal {
   bool isPinOutput(int pin);
   const int* scanPins(size_t& count);
   void printPinsTable();
+
+  // ADC helpers
+  bool isAdcPin(int pin);
+  int readAdcPin();
+  const int* adcPins(size_t& count);
+  int readAdcRaw(int pin);
+  uint32_t readAdcMillivolts(int pin);
 
   // Bus validation & initialization
   bool isValidUartPins(int tx, int rx);
@@ -70,6 +79,11 @@ namespace PlatformHal {
   void saveI2cConfig(const I2cConfig& cfg);
   bool loadSpiConfig(SpiConfig& cfg);
   void saveSpiConfig(const SpiConfig& cfg);
+  void wipeSavedConfigs();
+
+  // System helpers
+  void printSysInfo();
+  void rebootBoard();
 
   // IRAM-safe fast GPIO read for sniffers
   static inline __attribute__((always_inline)) int fastDigitalRead(int pin) {

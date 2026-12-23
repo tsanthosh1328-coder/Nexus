@@ -5,4 +5,5 @@
 namespace I2cMode {
   void begin();
   void handle(const String& cmd);
+  void printConfig();
 }

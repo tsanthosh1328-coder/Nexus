@@ -4,6 +4,8 @@
 #include "Modes/I2cMode.h"
 #include "Modes/SpiMode.h"
 #include "Modes/UartMode.h"
+#include "Modes/AdcMode.h"
+#include "Modes/SysMode.h"
 
 String CommandLine::currentMode = "";
 
@@ -104,13 +106,15 @@ static void printGlobalHelp() {
   Serial.println(F("║ i2c          ║ I2C protocol tools            ║"));
   Serial.println(F("║ spi          ║ SPI protocol tools            ║"));
   Serial.println(F("║ dio          ║ Digital I/O tools             ║"));
+  Serial.println(F("║ adc          ║ Analog input (ADC) tools      ║"));
+  Serial.println(F("║ sys          ║ System info & config tools    ║"));
   Serial.println(F("╚══════════════╩═══════════════════════════════╝"));
   Serial.println(F("Type: mode <name>  (e.g. mode dio)"));
 }
 
 static bool isValidMode(const String& name) {
   return name == "uart" || name == "i2c" || name == "spi" ||
-         name == "dio";
+         name == "dio" || name == "adc" || name == "sys";
 }
 
 static bool dispatchToMode(const String& mode, const String& cmd) {
@@ -118,6 +122,8 @@ static bool dispatchToMode(const String& mode, const String& cmd) {
   if (mode == "i2c") { I2cMode::handle(cmd); return true; }
   if (mode == "spi") { SpiMode::handle(cmd); return true; }
   if (mode == "uart") { UartMode::handle(cmd); return true; }
+  if (mode == "adc") { AdcMode::handle(cmd); return true; }
+  if (mode == "sys") { SysMode::handle(cmd); return true; }
   return false;
 }
 
@@ -148,9 +154,11 @@ static void dispatchCommand(const String& cmd) {
       } else {
         Serial.print(F("Invalid mode: "));
         Serial.print(args);
-        Serial.println(F(". Valid modes: uart, i2c, spi, dio"));
+        Serial.println(F(". Valid modes: uart, i2c, spi, dio, adc, sys"));
       }
     }
+  } else if (CommandLine::currentMode == "sys" && command == "config" && args.equalsIgnoreCase("reset")) {
+    SysMode::handle("config reset");
   } else if (!dispatchToMode(CommandLine::currentMode, command)) {
     Serial.print(F("Unknown command: "));
     Serial.print(cmd);

@@ -14,6 +14,41 @@
     0, 2, 4, 5, 12, 13, 14, 15, 16, 17, 18, 19,
     21, 22, 23, 25, 26, 27, 32, 33, 34, 35, 36, 39
   };
+  static const int kEsp32AdcPins[] = {
+    32, 33, 34, 35, 36, 39, 0, 2, 4, 12, 13, 14, 15, 25, 26, 27
+  };
+
+  bool PlatformHal::isAdcPin(int pin) {
+    for (size_t i = 0; i < sizeof(kEsp32AdcPins) / sizeof(kEsp32AdcPins[0]); i++) {
+      if (kEsp32AdcPins[i] == pin) return true;
+    }
+    return false;
+  }
+
+  int PlatformHal::readAdcPin() {
+    int pin = readPin(false);
+    if (pin == -1) return -1;
+    if (!isAdcPin(pin)) {
+      Serial.print(F("Error: "));
+      Serial.print(pinName(pin));
+      Serial.println(F(" is not an ADC pin."));
+      return -1;
+    }
+    return pin;
+  }
+
+  const int* PlatformHal::adcPins(size_t& count) {
+    count = sizeof(kEsp32AdcPins) / sizeof(kEsp32AdcPins[0]);
+    return kEsp32AdcPins;
+  }
+
+  int PlatformHal::readAdcRaw(int pin) {
+    return analogRead(pin);
+  }
+
+  uint32_t PlatformHal::readAdcMillivolts(int pin) {
+    return analogReadMilliVolts(pin);
+  }
 
   bool PlatformHal::isValidPin(int pin) {
     for (size_t i = 0; i < sizeof(kEsp32ValidPins) / sizeof(kEsp32ValidPins[0]); i++) {
@@ -209,6 +244,8 @@
       cfg.sck = prefs.getInt("sck", PIN_SPI_SCK);
       cfg.cs = prefs.getInt("cs", PIN_SPI_CS);
       cfg.clockSpeed = prefs.getInt("clk", 1000000);
+      cfg.mode = prefs.getInt("mode", 0);
+      cfg.msbFirst = prefs.getInt("msb", 1);
     }
     prefs.end();
     return exists;
@@ -222,7 +259,48 @@
     prefs.putInt("sck", cfg.sck);
     prefs.putInt("cs", cfg.cs);
     prefs.putInt("clk", cfg.clockSpeed);
+    prefs.putInt("mode", cfg.mode);
+    prefs.putInt("msb", cfg.msbFirst);
     prefs.end();
+  }
+
+  void PlatformHal::wipeSavedConfigs() {
+    const char* namespaces[] = {"nexus_uart", "nexus_i2c", "nexus_spi"};
+    for (size_t i = 0; i < 3; i++) {
+      Preferences prefs;
+      prefs.begin(namespaces[i], false);
+      prefs.clear();
+      prefs.end();
+    }
+  }
+
+  void PlatformHal::printSysInfo() {
+    unsigned long sec = millis() / 1000;
+    Serial.print(F("Chip:       "));
+    Serial.print(ESP.getChipModel());
+    Serial.print(F(" (rev "));
+    Serial.print(ESP.getChipRevision());
+    Serial.println(F(")"));
+    Serial.print(F("CPU Clock:  "));
+    Serial.print(ESP.getCpuFreqMHz());
+    Serial.println(F(" MHz"));
+    Serial.print(F("Free Heap:  "));
+    Serial.print(ESP.getFreeHeap());
+    Serial.println(F(" bytes"));
+    Serial.print(F("Flash Size: "));
+    Serial.print(ESP.getFlashChipSize() / 1024);
+    Serial.println(F(" KB"));
+    Serial.print(F("Uptime:     "));
+    Serial.print(sec / 3600);
+    Serial.print('h');
+    Serial.print((sec % 3600) / 60);
+    Serial.print('m');
+    Serial.print(sec % 60);
+    Serial.println('s');
+  }
+
+  void PlatformHal::rebootBoard() {
+    ESP.restart();
   }
 
 #elif defined(ARDUINO_ARCH_STM32)
@@ -252,6 +330,43 @@
     PB8, PB9, PB10, PB12, PB13, PB14, PB15,
     PC13, PC14, PC15
   };
+  static const int kStm32AdcPins[] = {
+    PA0, PA1, PA2, PA3, PA4, PA5, PA6, PA7, PB0, PB1
+  };
+
+  bool PlatformHal::isAdcPin(int pin) {
+    for (size_t i = 0; i < sizeof(kStm32AdcPins) / sizeof(kStm32AdcPins[0]); i++) {
+      if (kStm32AdcPins[i] == pin) return true;
+    }
+    return false;
+  }
+
+  int PlatformHal::readAdcPin() {
+    int pin = readPin(false);
+    if (pin == -1) return -1;
+    if (!isAdcPin(pin)) {
+      Serial.print(F("Error: "));
+      Serial.print(pinName(pin));
+      Serial.println(F(" is not an ADC pin."));
+      return -1;
+    }
+    return pin;
+  }
+
+  const int* PlatformHal::adcPins(size_t& count) {
+    count = sizeof(kStm32AdcPins) / sizeof(kStm32AdcPins[0]);
+    return kStm32AdcPins;
+  }
+
+  int PlatformHal::readAdcRaw(int pin) {
+    analogReadResolution(12);
+    return analogRead(pin);
+  }
+
+  uint32_t PlatformHal::readAdcMillivolts(int pin) {
+    int raw = readAdcRaw(pin);
+    return (uint32_t)((raw * 3300UL) / 4095UL);
+  }
 
   struct StoredConfigs {
     uint32_t magic;
@@ -263,7 +378,7 @@
     PlatformHal::I2cConfig i2c;
     PlatformHal::SpiConfig spi;
   };
-  static const uint32_t kStoreMagic = 0x4E585301;
+  static const uint32_t kStoreMagic = 0x4E585302;
 
   static StoredConfigs readStore() {
     StoredConfigs s;
@@ -493,5 +608,33 @@
     s.hasSpi = 1;
     s.spi = cfg;
     writeStore(s);
+  }
+
+  void PlatformHal::wipeSavedConfigs() {
+    StoredConfigs s;
+    memset(&s, 0, sizeof(s));
+    writeStore(s);
+  }
+
+  void PlatformHal::printSysInfo() {
+    unsigned long sec = millis() / 1000;
+    Serial.println(F("Chip:       STM32F411CEU6 (Cortex-M4F)"));
+    Serial.print(F("CPU Clock:  "));
+    Serial.print(F_CPU / 1000000UL);
+    Serial.println(F(" MHz"));
+    Serial.print(F("Flash Size: "));
+    Serial.print((*(const uint16_t*)FLASHSIZE_BASE));
+    Serial.println(F(" KB"));
+    Serial.print(F("Uptime:     "));
+    Serial.print(sec / 3600);
+    Serial.print('h');
+    Serial.print((sec % 3600) / 60);
+    Serial.print('m');
+    Serial.print(sec % 60);
+    Serial.println('s');
+  }
+
+  void PlatformHal::rebootBoard() {
+    NVIC_SystemReset();
   }
 #endif
