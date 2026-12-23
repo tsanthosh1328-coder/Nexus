@@ -22,6 +22,7 @@ nexus/spi/flash>    inside a chip shell
 | `mode <name>`  | Switch to a mode (`dio`, `i2c`, `uart`, `spi`, `adc`, `logic`, `sys`) |
 | `help`         | Show help for the current context     |
 | `exit`         | Go back one level (shell → mode → global) |
+| `hiz`          | Tri-state all active bus pins (and last PWM pin) to safe `INPUT` |
 
 Most interactive prompts inside a submode also accept `exit`, `cancel`, or `abort` to back out without completing the action.
 
@@ -45,6 +46,7 @@ Digital I/O tools — interact with GPIO pins without writing any code.
 | `pullup`   | Enable the internal pull-up resistor          |
 | `pulldown` | Enable the internal pull-down resistor        |
 | `reset`    | Return a pin to its default state             |
+| `hiz`      | Tri-state all active bus pins (and last PWM pin) to `INPUT` |
 | `pins`     | Print the ESP32 DevKit GPIO reference table   |
 
 **Pin safety:** restricted pins trigger a warning and a `y/n` confirmation before proceeding:
@@ -62,10 +64,12 @@ Tools for scanning, reading, and debugging I2C devices and buses.
 | Submode    | Description                                       |
 |------------|----------------------------------------------------|
 | `scan`     | Sweep the bus and list responding device addresses |
+| `probe`    | Ping a single 7-bit I2C address (`ACK`/`NACK`)     |
 | `config`   | Set SDA/SCL pins and clock speed                   |
 | `save`     | Persist the current pin/speed config to flash      |
 | `read`     | Read N bytes from a register at a device address   |
 | `write`    | Write a byte to a register at a device address      |
+| `raw`      | Raw write/read without assuming a register address |
 | `dump`     | Read and print all registers (0x00–0xFF) of a device |
 | `monitor`  | Poll a register and print only when its value changes |
 | `recover`  | Toggle SCL to free a bus stuck with SDA held low    |
@@ -115,7 +119,7 @@ Tools for configuring, transferring data on, and observing an SPI bus.
 | `sniff`    | Passively monitor traffic on the SPI bus             |
 | `flash`    | Enter SPI NOR flash shell (`nexus/spi/flash>`)       |
 
-**SPI NOR flash shell (`flash`)**: `id` (JEDEC `0x9F`), `status` (`SR1`/`SR2`), `read` (1–256 bytes, 24-bit address), `write` (hex bytes with `y/n` confirm), `erase` (4 KB sector `0x20` with `y/n` confirm), `exit`.
+**SPI NOR flash shell (`flash`)**: `id` (JEDEC `0x9F`), `status` (`SR1`/`SR2`), `read` (1–256 bytes, 24-bit address), `write` (page-boundary-safe hex writes with `y/n` confirm), `erase` (4 KB sector `0x20` with `y/n` confirm), `exit`.
 
 `config` and `mode` apply for the current session only — use `save` to persist them across reboots.
 
@@ -146,6 +150,7 @@ Lightweight triggered digital capture (1–4 channels, up to 1024 samples, 100 H
 | `config`  | Set channels, sample count, sample rate, trigger (`NONE`/`RISING`/`FALLING`/`HIGH`/`LOW`), and timeout |
 | `status`  | Show current capture configuration and last sample count |
 | `capture` | Wait for trigger (any key aborts) and capture samples  |
+| `stats`   | Per-channel duty %, rising/falling edges, ~freq (Hz), and min HIGH/LOW pulse width |
 | `dump`    | Print compact ASCII waveform (`#` / `_`) per channel   |
 | `csv`     | Export capture as `time_us,CH0,...` CSV (sigrok/PulseView friendly) |
 

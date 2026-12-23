@@ -27,12 +27,12 @@ Nexus eliminates the write-flash-test loop for hardware exploration. Instead of 
 
 | Mode | Submodes |
 |------|----------|
-| **DIO**   | read, set, config, pwm, scan, sniff, toggle, pulse, measure, pullup, pulldown, reset, pins |
-| **I2C**   | scan, config, save, read, write, dump, monitor, recover, sniff, **eeprom** shell |
+| **DIO**   | read, set, config, pwm, scan, sniff, toggle, pulse, measure, pullup, pulldown, reset, hiz, pins |
+| **I2C**   | scan, probe, config, save, read, write, raw, dump, monitor, recover, sniff, **eeprom** shell |
 | **UART**  | config, save, scan, bridge, read, write, ping |
 | **SPI**   | config, mode, save, transfer, read, write, sniff, **flash** shell |
 | **ADC**   | read, monitor, scan |
-| **LOGIC** | config, status, capture, dump, csv |
+| **LOGIC** | config, status, capture, stats, dump, csv |
 | **SYS**   | info, pins, config reset, wipe, reset |
 
 Full command reference: see [MANUAL.md](MANUAL.md)

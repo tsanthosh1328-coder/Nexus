@@ -1,7 +1,12 @@
 #include <Arduino.h>
 #include "DioMode.h"
+#include "I2cMode.h"
+#include "SpiMode.h"
+#include "UartMode.h"
 #include "../CommandLine.h"
 #include "../Platform/PlatformHal.h"
+
+static int lastPwmPin = -1;
 
 static int readPin(bool requireOutput = false) {
   return PlatformHal::readPin(requireOutput);
@@ -61,6 +66,7 @@ static void printDioHelp() {
   Serial.println(F("║ pullup       ║ Enable internal pull-up       ║"));
   Serial.println(F("║ pulldown     ║ Enable internal pull-down     ║"));
   Serial.println(F("║ reset        ║ Reset pin to INPUT            ║"));
+  Serial.println(F("║ hiz          ║ Tri-state all active bus pins ║"));
   Serial.println(F("║ pins         ║ Show GPIO reference table     ║"));
   Serial.println(F("╚══════════════╩═══════════════════════════════╝"));
 }
@@ -125,6 +131,7 @@ static void cmdPwm() {
   if (duty == -1) return;
 
   PlatformHal::pwmStart(pin, freq, duty);
+  lastPwmPin = pin;
 
   Serial.print(F("PWM on "));
   Serial.print(PlatformHal::pinName(pin));
@@ -272,6 +279,14 @@ static void cmdMeasure() {
   int pin = readPin();
   if (pin == -1) return;
 
+  int irq = digitalPinToInterrupt(pin);
+  if (irq == NOT_AN_INTERRUPT) {
+    Serial.print(F("Error: "));
+    Serial.print(PlatformHal::pinName(pin));
+    Serial.println(F(" does not support interrupts."));
+    return;
+  }
+
   Serial.print(F("Measuring frequency on "));
   Serial.println(PlatformHal::pinName(pin));
   Serial.println(F("Press any key to stop."));
@@ -281,7 +296,7 @@ static void cmdMeasure() {
     noInterrupts();
     edgeCount = 0;
     interrupts();
-    attachInterrupt(digitalPinToInterrupt(pin), isrRising, RISING);
+    attachInterrupt(irq, isrRising, RISING);
 
     unsigned long start = millis();
     while (millis() - start < 1000) {
@@ -293,7 +308,7 @@ static void cmdMeasure() {
       delay(10);
     }
 
-    detachInterrupt(digitalPinToInterrupt(pin));
+    detachInterrupt(irq);
     if (stopped) break;
 
     noInterrupts();
@@ -331,9 +346,22 @@ static void cmdReset() {
   if (pin == -1) return;
 
   PlatformHal::pwmStop(pin);
+  if (lastPwmPin == pin) lastPwmPin = -1;
   pinMode(pin, INPUT);
   Serial.print(PlatformHal::pinName(pin));
   Serial.println(F(" reset to INPUT."));
+}
+
+void DioMode::hizAll() {
+  UartMode::releasePins();
+  I2cMode::releasePins();
+  SpiMode::releasePins();
+  if (lastPwmPin != -1) {
+    PlatformHal::pwmStop(lastPwmPin);
+    pinMode(lastPwmPin, INPUT);
+    lastPwmPin = -1;
+  }
+  Serial.println(F("All active bus pins set to Hi-Z (INPUT). Reconfigure or run 'sys reset' to restore buses."));
 }
 
 void DioMode::handle(const String& cmd) {
@@ -366,6 +394,8 @@ void DioMode::handle(const String& cmd) {
     cmdPulldown();
   } else if (command == "reset") {
     cmdReset();
+  } else if (command == "hiz") {
+    DioMode::hizAll();
   } else if (command == "pins") {
     PlatformHal::printPinsTable();
   } else {

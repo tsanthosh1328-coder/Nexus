@@ -6,18 +6,6 @@
 #include "../CommandLine.h"
 #include "../Platform/PlatformHal.h"
 
-static bool confirmAction(const char* prompt) {
-  Serial.print(prompt);
-  Serial.print(F(" (y/n): "));
-  CommandLine::flushSerialInput();
-  while (true) {
-    while (!Serial.available()) { delay(10); }
-    char c = Serial.read();
-    if (c == 'y' || c == 'Y') { Serial.println('y'); return true; }
-    if (c == 'n' || c == 'N' || c == 'e' || c == 'E') { Serial.println(c); return false; }
-  }
-}
-
 static void printSysHelp() {
   Serial.println(F("╔══════════════╦═══════════════════════════════╗"));
   Serial.println(F("║           NEXUS - SYS                        ║"));
@@ -38,13 +26,13 @@ static void cmdPins() {
 }
 
 static void cmdWipe() {
-  if (!confirmAction("Wipe all saved UART/I2C/SPI configs from flash?")) return;
+  if (!CommandLine::confirm("Wipe all saved UART/I2C/SPI configs from flash?")) return;
   PlatformHal::wipeSavedConfigs();
   Serial.println(F("Saved configs wiped. Reboot (sys reset) to load defaults."));
 }
 
 static void cmdReset() {
-  if (!confirmAction("Reboot board now?")) return;
+  if (!CommandLine::confirm("Reboot board now?")) return;
   Serial.println(F("Rebooting..."));
   Serial.flush();
   delay(100);

@@ -80,15 +80,7 @@
     Serial.print(F(" ("));
     Serial.print(reason);
     Serial.println(F(")"));
-    Serial.print(F("Continue anyway? (y/n): "));
-    CommandLine::flushSerialInput();
-
-    while (true) {
-      while (!Serial.available()) { delay(10); }
-      char c = Serial.read();
-      if (c == 'y' || c == 'Y') { Serial.println('y'); return true; }
-      if (c == 'n' || c == 'N' || c == 'e' || c == 'E') { Serial.println(c); return false; }
-    }
+    return CommandLine::confirm("Continue anyway?");
   }
 
   int PlatformHal::readPin(bool requireOutput) {
@@ -359,7 +351,11 @@
   }
 
   int PlatformHal::readAdcRaw(int pin) {
-    analogReadResolution(12);
+    static bool resConfigured = false;
+    if (!resConfigured) {
+      analogReadResolution(12);
+      resConfigured = true;
+    }
     return analogRead(pin);
   }
 
@@ -422,15 +418,7 @@
     Serial.print(F(" ("));
     Serial.print(reason);
     Serial.println(F(")"));
-    Serial.print(F("Continue anyway? (y/n): "));
-    CommandLine::flushSerialInput();
-
-    while (true) {
-      while (!Serial.available()) { delay(10); }
-      char c = Serial.read();
-      if (c == 'y' || c == 'Y') { Serial.println('y'); return true; }
-      if (c == 'n' || c == 'N' || c == 'e' || c == 'E') { Serial.println(c); return false; }
-    }
+    return CommandLine::confirm("Continue anyway?");
   }
 
   static int parseStm32Pin(const String& raw) {

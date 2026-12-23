@@ -10,52 +10,16 @@ static int currentScl = PIN_I2C_SCL;
 static int currentSpeed = 100000;
 
 static int readHex8() {
-  while (true) {
-    String line = CommandLine::readInput();
-    if (CommandLine::isAbortCommand(line)) return -1;
-    line.trim();
-    if (line.startsWith("0x") || line.startsWith("0X")) {
-      line = line.substring(2);
-    }
-    bool ok = line.length() > 0 && line.length() <= 2;
-    if (ok) {
-      for (int i = 0; i < (int)line.length(); i++) {
-        if (!isHexadecimalDigit(line[i])) { ok = false; break; }
-      }
-    }
-    if (ok) {
-      int val = strtol(line.c_str(), nullptr, 16);
-      if (val >= 0 && val <= 0x7F) return val;
-    }
-    Serial.print("Enter hex (0x00-0x7F): ");
-  }
+  return CommandLine::readHexRange(0x7F, "Enter hex (0x00-0x7F): ");
 }
 
 static int readHexByte() {
-  while (true) {
-    String line = CommandLine::readInput();
-    if (CommandLine::isAbortCommand(line)) return -1;
-    line.trim();
-    if (line.startsWith("0x") || line.startsWith("0X")) {
-      line = line.substring(2);
-    }
-    bool ok = line.length() > 0 && line.length() <= 2;
-    if (ok) {
-      for (int i = 0; i < (int)line.length(); i++) {
-        if (!isHexadecimalDigit(line[i])) { ok = false; break; }
-      }
-    }
-    if (ok) {
-      int val = strtol(line.c_str(), nullptr, 16);
-      if (val >= 0 && val <= 0xFF) return val;
-    }
-    Serial.print("Enter hex (0x00-0xFF): ");
-  }
+  return CommandLine::readHexRange(0xFF, "Enter hex (0x00-0xFF): ");
 }
 
 static int readSpeed() {
   while (true) {
-    Serial.print("Clock speed (100000/400000/1000000): ");
+    Serial.print(F("Clock speed (100000/400000/1000000): "));
     String line = CommandLine::readInput();
     if (CommandLine::isAbortCommand(line)) return -1;
     line.trim();
@@ -163,15 +127,15 @@ static void cmdSave() {
 }
 
 static void cmdRead() {
-  Serial.print("Device address (hex): ");
+  Serial.print(F("Device address (hex): "));
   int devAddr = readHex8();
   if (devAddr == -1) return;
 
-  Serial.print("Register address (hex): ");
+  Serial.print(F("Register address (hex): "));
   int regAddr = readHexByte();
   if (regAddr == -1) return;
 
-  Serial.print("Number of bytes: ");
+  Serial.print(F("Number of bytes: "));
   int numBytes = CommandLine::readInt(1, 32);
   if (numBytes == -1) return;
 
@@ -189,9 +153,9 @@ static void cmdRead() {
   for (uint8_t i = 0; i < received; i++) {
     if (Wire.available()) {
       uint8_t b = Wire.read();
-      Serial.print("0x");
+      Serial.print(F("0x"));
       printHexByte(b);
-      Serial.print(" ");
+      Serial.print(' ');
     }
   }
   if (received < numBytes) {
@@ -205,15 +169,15 @@ static void cmdRead() {
 }
 
 static void cmdWrite() {
-  Serial.print("Device address (hex): ");
+  Serial.print(F("Device address (hex): "));
   int devAddr = readHex8();
   if (devAddr == -1) return;
 
-  Serial.print("Register address (hex): ");
+  Serial.print(F("Register address (hex): "));
   int regAddr = readHexByte();
   if (regAddr == -1) return;
 
-  Serial.print("Byte value (hex): ");
+  Serial.print(F("Byte value (hex): "));
   int val = readHexByte();
   if (val == -1) return;
 
@@ -237,7 +201,7 @@ static void cmdWrite() {
 }
 
 static void cmdDump() {
-  Serial.print("Device address (hex): ");
+  Serial.print(F("Device address (hex): "));
   int devAddr = readHex8();
   if (devAddr == -1) return;
 
@@ -245,7 +209,7 @@ static void cmdDump() {
   Serial.println(F("╔════════════════════════════════════════════════════════════════════════════╗"));
   Serial.print(F("║ I2C DUMP - 0x"));
   printHexByte(devAddr);
-  for (int i = 0; i < 60; i++) Serial.print(" ");
+  for (int i = 0; i < 60; i++) Serial.print(' ');
   Serial.println(F("║"));
   Serial.println(F("╠════════════════════════════════════════════════════════════════════════════╣"));
 
@@ -253,7 +217,7 @@ static void cmdDump() {
   for (int row = 0; row < 16; row++) {
     int base = row * 16;
     Serial.print(F("║ "));
-    if (base < 0x10) Serial.print("0");
+    if (base < 0x10) Serial.print('0');
     Serial.print(base, HEX);
     Serial.print(F(": "));
 
@@ -267,7 +231,7 @@ static void cmdDump() {
         if (Wire.available()) {
           uint8_t b = Wire.read();
           printHexByte(b);
-          Serial.print(" ");
+          Serial.print(' ');
           ascii[col] = (b >= 32 && b <= 126) ? b : '.';
         } else {
           Serial.print(F("-- "));
@@ -288,15 +252,15 @@ static void cmdDump() {
 }
 
 static void cmdMonitor() {
-  Serial.print("Device address (hex): ");
+  Serial.print(F("Device address (hex): "));
   int devAddr = readHex8();
   if (devAddr == -1) return;
 
-  Serial.print("Register address (hex): ");
+  Serial.print(F("Register address (hex): "));
   int regAddr = readHexByte();
-  if (regAddr == -1) return;
+  if (devAddr == -1 || regAddr == -1) return;
 
-  Serial.print("Poll interval (ms): ");
+  Serial.print(F("Poll interval (ms): "));
   int interval = CommandLine::readInt(10, 60000);
   if (interval == -1) return;
 
@@ -338,10 +302,10 @@ static void cmdMonitor() {
 
 static void cmdRecover() {
   Serial.println(F("I2C Bus Recovery:"));
-  Serial.print(F("SCL=GPIO"));
-  Serial.print(currentScl);
-  Serial.print(F(" (OUTPUT), SDA=GPIO"));
-  Serial.print(currentSda);
+  Serial.print(F("SCL="));
+  Serial.print(PlatformHal::pinName(currentScl));
+  Serial.print(F(" (OUTPUT), SDA="));
+  Serial.print(PlatformHal::pinName(currentSda));
   Serial.println(F(" (INPUT)"));
 
   pinMode(currentScl, OUTPUT);
@@ -385,7 +349,7 @@ struct I2cEvent {
   uint8_t isStop : 1;
 };
 
-static const uint16_t I2C_SNIFF_BUF_SIZE = 256;
+static constexpr uint16_t I2C_SNIFF_BUF_SIZE = 256;
 static volatile I2cEvent sniffBuf[I2C_SNIFF_BUF_SIZE];
 static volatile uint16_t sniffHead = 0;
 static volatile uint16_t sniffTail = 0;
@@ -398,27 +362,29 @@ static int sniffSdaPin = -1;
 static int sniffSclPin = -1;
 
 static inline __attribute__((always_inline)) void pushI2cEvent(uint8_t b, uint8_t ack, uint8_t isStop) {
-  uint16_t head = sniffHead;
+  uint16_t head = __atomic_load_n(&sniffHead, __ATOMIC_RELAXED);
+  uint16_t tail = __atomic_load_n(&sniffTail, __ATOMIC_ACQUIRE);
   uint16_t next = (head + 1) & (I2C_SNIFF_BUF_SIZE - 1);
-  if (next == sniffTail) {
+  if (next == tail) {
     sniffDropped = sniffDropped + 1;
     return;
   }
   sniffBuf[head].byte = b;
   sniffBuf[head].ack = ack;
   sniffBuf[head].isStop = isStop;
-  sniffHead = next;
+  __atomic_store_n(&sniffHead, next, __ATOMIC_RELEASE);
 }
 
 static void IRAM_ATTR sniffSdaChange() {
   int sda = PlatformHal::fastDigitalRead(sniffSdaPin);
   int scl = PlatformHal::fastDigitalRead(sniffSclPin);
   if (scl == HIGH) {
-    if (sda == LOW && !sniffStartDetected) {
+    if (sda == LOW) {
+      // Handles both START and repeated START
       sniffStartDetected = true;
       sniffByte = 0;
       sniffBitCount = 0;
-    } else if (sda == HIGH && sniffStartDetected) {
+    } else if (sniffStartDetected) {
       sniffStartDetected = false;
       sniffByte = 0;
       sniffBitCount = 0;
@@ -444,10 +410,17 @@ static void cmdSniff() {
   sniffSdaPin = currentSda;
   sniffSclPin = currentScl;
 
-  Serial.print(F("I2C Sniffing on SDA=GPIO"));
-  Serial.print(sniffSdaPin);
-  Serial.print(F(", SCL=GPIO"));
-  Serial.print(sniffSclPin);
+  int sdaIrq = digitalPinToInterrupt(sniffSdaPin);
+  int sclIrq = digitalPinToInterrupt(sniffSclPin);
+  if (sdaIrq == NOT_AN_INTERRUPT || sclIrq == NOT_AN_INTERRUPT) {
+    Serial.println(F("Error: Configured I2C pins do not support interrupts."));
+    return;
+  }
+
+  Serial.print(F("I2C Sniffing on SDA="));
+  Serial.print(PlatformHal::pinName(sniffSdaPin));
+  Serial.print(F(", SCL="));
+  Serial.print(PlatformHal::pinName(sniffSclPin));
   Serial.println(F(" (INPUT). Press any key to stop."));
   Serial.println(F("NOTE: Buffered (256 events); very fast bursts may still drop events."));
 
@@ -461,8 +434,8 @@ static void cmdSniff() {
   sniffTail = 0;
   sniffDropped = 0;
 
-  attachInterrupt(digitalPinToInterrupt(sniffSdaPin), sniffSdaChange, CHANGE);
-  attachInterrupt(digitalPinToInterrupt(sniffSclPin), sniffSclRising, RISING);
+  attachInterrupt(sdaIrq, sniffSdaChange, CHANGE);
+  attachInterrupt(sclIrq, sniffSclRising, RISING);
 
   Serial.println(F("╔══════════════════════════════════════════════╗"));
   Serial.println(F("║ Waiting for I2C traffic...                   ║"));
@@ -474,13 +447,14 @@ static void cmdSniff() {
       break;
     }
     bool drained = false;
-    while (sniffTail != sniffHead) {
+    while (__atomic_load_n(&sniffTail, __ATOMIC_RELAXED) !=
+           __atomic_load_n(&sniffHead, __ATOMIC_ACQUIRE)) {
       drained = true;
-      uint16_t tail = sniffTail;
+      uint16_t tail = __atomic_load_n(&sniffTail, __ATOMIC_RELAXED);
       uint8_t byteVal = sniffBuf[tail].byte;
       uint8_t ackVal = sniffBuf[tail].ack;
       uint8_t isStop = sniffBuf[tail].isStop;
-      sniffTail = (tail + 1) & (I2C_SNIFF_BUF_SIZE - 1);
+      __atomic_store_n(&sniffTail, (uint16_t)((tail + 1) & (I2C_SNIFF_BUF_SIZE - 1)), __ATOMIC_RELEASE);
 
       if (isStop) {
         Serial.println(F("[STOP]"));
@@ -495,8 +469,8 @@ static void cmdSniff() {
     }
   }
 
-  detachInterrupt(digitalPinToInterrupt(sniffSdaPin));
-  detachInterrupt(digitalPinToInterrupt(sniffSclPin));
+  detachInterrupt(sdaIrq);
+  detachInterrupt(sclIrq);
   noInterrupts();
   uint32_t dropped = sniffDropped;
   interrupts();
@@ -522,6 +496,10 @@ static void printEepromHelp() {
 }
 
 static bool eepromReadBlock(uint16_t memAddr, uint8_t* out, int len) {
+  if ((uint32_t)memAddr + (uint32_t)len > 0x10000U) {
+    Serial.println(F("Error: address + length exceeds 16-bit EEPROM space (0xFFFF)."));
+    return false;
+  }
   int pos = 0;
   while (pos < len) {
     int chunk = len - pos;
@@ -614,17 +592,11 @@ static void eepromCmdWrite() {
   int invalid = 0;
   int count = CommandLine::parseHexBytes(line, data, sizeof(data), invalid);
   if (count == 0) { Serial.println(F("No valid bytes.")); return; }
-
-  Serial.print(F("Write to EEPROM 0x"));
-  printHexByte(eepromAddr);
-  Serial.print(F("? (y/n): "));
-  CommandLine::flushSerialInput();
-  while (true) {
-    while (!Serial.available()) { delay(10); }
-    char c = Serial.read();
-    if (c == 'y' || c == 'Y') { Serial.println('y'); break; }
-    if (c == 'n' || c == 'N' || c == 'e' || c == 'E') { Serial.println(c); return; }
+  if ((uint32_t)addr + (uint32_t)count > 0x10000U) {
+    Serial.println(F("Error: address + length exceeds 16-bit EEPROM space (0xFFFF)."));
+    return;
   }
+  if (!CommandLine::confirm("Write bytes to EEPROM?")) return;
 
   for (int i = 0; i < count; i++) {
     uint16_t cur = (uint16_t)(addr + i);
@@ -657,15 +629,108 @@ static void handleEepromShell(const String& command) {
   }
 }
 
+static void cmdProbe() {
+  Serial.print(F("Device address (hex): "));
+  int devAddr = readHex8();
+  if (devAddr == -1) return;
+
+  Wire.beginTransmission(devAddr);
+  uint8_t err = Wire.endTransmission();
+  Serial.print(F("0x"));
+  printHexByte((uint8_t)devAddr);
+  if (err == 0) {
+    Serial.println(F(": ACK (device present)"));
+  } else {
+    Serial.print(F(": NACK (error "));
+    Serial.print(err);
+    Serial.println(')');
+  }
+}
+
+static void cmdRaw() {
+  Serial.print(F("Device address (hex): "));
+  int devAddr = readHex8();
+  if (devAddr == -1) return;
+
+  Serial.print(F("TX hex bytes (blank for none, max 32): "));
+  String line = CommandLine::readInput();
+  if (CommandLine::isAbortCommand(line)) return;
+  line.trim();
+
+  uint8_t tx[32];
+  int txLen = 0;
+  if (line.length() > 0) {
+    int invalid = 0;
+    txLen = CommandLine::parseHexBytes(line, tx, sizeof(tx), invalid);
+  }
+
+  Serial.print(F("RX byte count (0-32): "));
+  int rxLen = CommandLine::readInt(0, 32);
+  if (rxLen == -1) return;
+
+  if (txLen == 0 && rxLen == 0) {
+    Serial.println(F("Nothing to send or read."));
+    return;
+  }
+
+  uint8_t rx[32];
+  uint8_t got = 0;
+
+  if (txLen > 0) {
+    Wire.beginTransmission(devAddr);
+    for (int i = 0; i < txLen; i++) Wire.write(tx[i]);
+    uint8_t err = Wire.endTransmission(rxLen == 0);
+    if (err != 0) {
+      Serial.print(F("I2C TX error: "));
+      Serial.println(err);
+      return;
+    }
+  }
+
+  // Issue read immediately after repeated START before printing to Serial
+  if (rxLen > 0) {
+    uint8_t avail = Wire.requestFrom((uint8_t)devAddr, (uint8_t)rxLen);
+    for (uint8_t i = 0; i < avail && got < sizeof(rx); i++) {
+      if (Wire.available()) rx[got++] = Wire.read();
+    }
+  }
+
+  if (txLen > 0) {
+    Serial.print(F("TX ("));
+    Serial.print(txLen);
+    Serial.print(F("): "));
+    for (int i = 0; i < txLen; i++) {
+      printHexByte(tx[i]);
+      Serial.print(' ');
+    }
+    Serial.println();
+  }
+
+  if (rxLen > 0) {
+    Serial.print(F("RX ("));
+    Serial.print(got);
+    Serial.print(F("/"));
+    Serial.print(rxLen);
+    Serial.print(F("): "));
+    for (uint8_t i = 0; i < got; i++) {
+      printHexByte(rx[i]);
+      Serial.print(' ');
+    }
+    Serial.println();
+  }
+}
+
 static void printI2cHelp() {
   Serial.println(F("╔══════════════╦════════════════════════════════════╗"));
   Serial.println(F("║           NEXUS - I2C                             ║"));
   Serial.println(F("╠══════════════╬════════════════════════════════════╣"));
   Serial.println(F("║ scan         ║ Scan I2C bus for devices           ║"));
+  Serial.println(F("║ probe        ║ Ping a single I2C address          ║"));
   Serial.println(F("║ config       ║ Configure I2C pins and speed       ║"));
   Serial.println(F("║ save         ║ Save config to NVS (persistent)    ║"));
   Serial.println(F("║ read         ║ Read from device register          ║"));
   Serial.println(F("║ write        ║ Write to device register           ║"));
+  Serial.println(F("║ raw          ║ Raw write/read (no reg address)    ║"));
   Serial.println(F("║ dump         ║ Dump all registers (hex grid)      ║"));
   Serial.println(F("║ monitor      ║ Monitor register for changes       ║"));
   Serial.println(F("║ recover      ║ Recover stuck I2C bus              ║"));
@@ -682,6 +747,12 @@ void I2cMode::printConfig() {
   Serial.print(F(", "));
   Serial.print(currentSpeed);
   Serial.println(F(" Hz"));
+}
+
+void I2cMode::releasePins() {
+  Wire.end();
+  pinMode(currentSda, INPUT);
+  pinMode(currentScl, INPUT);
 }
 
 void I2cMode::begin() {
@@ -713,6 +784,8 @@ void I2cMode::handle(const String& cmd) {
     printI2cHelp();
   } else if (command == "scan") {
     cmdScan();
+  } else if (command == "probe") {
+    cmdProbe();
   } else if (command == "config") {
     cmdConfig();
   } else if (command == "save") {
@@ -721,6 +794,8 @@ void I2cMode::handle(const String& cmd) {
     cmdRead();
   } else if (command == "write") {
     cmdWrite();
+  } else if (command == "raw") {
+    cmdRaw();
   } else if (command == "dump") {
     cmdDump();
   } else if (command == "monitor") {
@@ -735,8 +810,8 @@ void I2cMode::handle(const String& cmd) {
   } else {
     String upper = command;
     upper.toUpperCase();
-    Serial.print("[I2C] ");
+    Serial.print(F("[I2C] "));
     Serial.print(upper);
-    Serial.println(" — not implemented yet.");
+    Serial.println(F(" — not implemented yet."));
   }
 }

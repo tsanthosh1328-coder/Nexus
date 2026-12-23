@@ -10,6 +10,7 @@ namespace CommandLine {
   void flushSerialInput();
   String readInput();
   bool isAbortCommand(const String& s);
+  bool confirm(const char* prompt);
   int readInt(int minVal, int maxVal);
   void printHexByte(uint8_t b);
   int parseHexBytes(const String& line, uint8_t* out, size_t maxLen, int& invalid);

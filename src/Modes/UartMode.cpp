@@ -285,11 +285,11 @@ static void cmdRead() {
   }
 
   for (int i = 0; i < total; i += 16) {
-    if (i < 0x100000) Serial.print("0");
-    if (i < 0x10000) Serial.print("0");
-    if (i < 0x1000) Serial.print("0");
-    if (i < 0x100) Serial.print("0");
-    if (i < 0x10) Serial.print("0");
+    if (i < 0x100000) Serial.print('0');
+    if (i < 0x10000) Serial.print('0');
+    if (i < 0x1000) Serial.print('0');
+    if (i < 0x100) Serial.print('0');
+    if (i < 0x10) Serial.print('0');
     Serial.print(i, HEX);
     Serial.print(F(": "));
 
@@ -391,6 +391,12 @@ void UartMode::printConfig() {
   printCurrentConfig();
 }
 
+void UartMode::releasePins() {
+  UartBus.end();
+  pinMode(currentTx, INPUT);
+  pinMode(currentRx, INPUT);
+}
+
 void UartMode::begin() {
   PlatformHal::UartConfig cfg;
   if (PlatformHal::loadUartConfig(cfg)) {
@@ -433,8 +439,8 @@ void UartMode::handle(const String& cmd) {
   } else {
     String upper = command;
     upper.toUpperCase();
-    Serial.print("[UART] ");
+    Serial.print(F("[UART] "));
     Serial.print(upper);
-    Serial.println(" \xe2\x80\x94 not implemented yet.");
+    Serial.println(F(" \xe2\x80\x94 not implemented yet."));
   }
 }

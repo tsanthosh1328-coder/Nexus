@@ -46,6 +46,14 @@ void SpiMode::printConfig() {
   Serial.println(currentMsbFirst ? F("MSB") : F("LSB"));
 }
 
+void SpiMode::releasePins() {
+  SPI.end();
+  pinMode(currentMosi, INPUT);
+  pinMode(currentMiso, INPUT);
+  pinMode(currentSck, INPUT);
+  pinMode(currentCs, INPUT);
+}
+
 static void cmdConfig() {
   Serial.print(F("MOSI pin (current "));
   Serial.print(PlatformHal::pinName(currentMosi));
@@ -239,13 +247,15 @@ static void cmdRead() {
   }
 }
 
+enum class SpiEventType : uint8_t { data = 0, start = 1, stop = 2 };
+
 struct SpiEvent {
   uint8_t mosi;
   uint8_t miso;
-  uint8_t type; // 0 = data, 1 = start, 2 = stop
+  SpiEventType type;
 };
 
-static const uint16_t SPI_SNIFF_BUF_SIZE = 256;
+static constexpr uint16_t SPI_SNIFF_BUF_SIZE = 256;
 static volatile SpiEvent sniffBuf[SPI_SNIFF_BUF_SIZE];
 static volatile uint16_t sniffHead = 0;
 static volatile uint16_t sniffTail = 0;
@@ -256,17 +266,18 @@ static volatile uint8_t sniffMisoAccum = 0;
 static volatile int sniffBitCount = 0;
 static volatile bool sniffTransactionActive = false;
 
-static inline __attribute__((always_inline)) void pushSpiEvent(uint8_t mosi, uint8_t miso, uint8_t type) {
-  uint16_t head = sniffHead;
+static inline __attribute__((always_inline)) void pushSpiEvent(uint8_t mosi, uint8_t miso, SpiEventType type) {
+  uint16_t head = __atomic_load_n(&sniffHead, __ATOMIC_RELAXED);
+  uint16_t tail = __atomic_load_n(&sniffTail, __ATOMIC_ACQUIRE);
   uint16_t next = (head + 1) & (SPI_SNIFF_BUF_SIZE - 1);
-  if (next == sniffTail) {
+  if (next == tail) {
     sniffDropped = sniffDropped + 1;
     return;
   }
   sniffBuf[head].mosi = mosi;
   sniffBuf[head].miso = miso;
   sniffBuf[head].type = type;
-  sniffHead = next;
+  __atomic_store_n(&sniffHead, next, __ATOMIC_RELEASE);
 }
 
 static void IRAM_ATTR sniffSckRising() {
@@ -277,7 +288,7 @@ static void IRAM_ATTR sniffSckRising() {
   sniffMisoAccum = (sniffMisoAccum << 1) | miso;
   sniffBitCount = sniffBitCount + 1;
   if (sniffBitCount == 8) {
-    pushSpiEvent(sniffMosiAccum, sniffMisoAccum, 0);
+    pushSpiEvent(sniffMosiAccum, sniffMisoAccum, SpiEventType::data);
     sniffBitCount = 0;
     sniffMosiAccum = 0;
     sniffMisoAccum = 0;
@@ -291,22 +302,29 @@ static void IRAM_ATTR sniffCsChange() {
   sniffMisoAccum = 0;
   if (cs == LOW) {
     sniffTransactionActive = true;
-    pushSpiEvent(0, 0, 1);
+    pushSpiEvent(0, 0, SpiEventType::start);
   } else {
     sniffTransactionActive = false;
-    pushSpiEvent(0, 0, 2);
+    pushSpiEvent(0, 0, SpiEventType::stop);
   }
 }
 
 static void cmdSniff() {
-  Serial.print(F("SPI Sniffing on MOSI=GPIO"));
-  Serial.print(currentMosi);
-  Serial.print(F(", MISO=GPIO"));
-  Serial.print(currentMiso);
-  Serial.print(F(", SCK=GPIO"));
-  Serial.print(currentSck);
-  Serial.print(F(", CS=GPIO"));
-  Serial.println(currentCs);
+  int sckIrq = digitalPinToInterrupt(currentSck);
+  int csIrq = digitalPinToInterrupt(currentCs);
+  if (sckIrq == NOT_AN_INTERRUPT || csIrq == NOT_AN_INTERRUPT) {
+    Serial.println(F("Error: Configured SCK/CS pins do not support interrupts."));
+    return;
+  }
+
+  Serial.print(F("SPI Sniffing on MOSI="));
+  Serial.print(PlatformHal::pinName(currentMosi));
+  Serial.print(F(", MISO="));
+  Serial.print(PlatformHal::pinName(currentMiso));
+  Serial.print(F(", SCK="));
+  Serial.print(PlatformHal::pinName(currentSck));
+  Serial.print(F(", CS="));
+  Serial.println(PlatformHal::pinName(currentCs));
   Serial.println(F("NOTE: Buffered (256 events); very fast bursts may still drop events."));
 
   SPI.end();
@@ -324,8 +342,8 @@ static void cmdSniff() {
   sniffTail = 0;
   sniffDropped = 0;
 
-  attachInterrupt(digitalPinToInterrupt(currentSck), sniffSckRising, RISING);
-  attachInterrupt(digitalPinToInterrupt(currentCs), sniffCsChange, CHANGE);
+  attachInterrupt(sckIrq, sniffSckRising, RISING);
+  attachInterrupt(csIrq, sniffCsChange, CHANGE);
 
   Serial.println(F("╔══════════════════════════════════════════════╗"));
   Serial.println(F("║ Waiting for SPI traffic...                   ║"));
@@ -337,17 +355,18 @@ static void cmdSniff() {
       break;
     }
     bool drained = false;
-    while (sniffTail != sniffHead) {
+    while (__atomic_load_n(&sniffTail, __ATOMIC_RELAXED) !=
+           __atomic_load_n(&sniffHead, __ATOMIC_ACQUIRE)) {
       drained = true;
-      uint16_t tail = sniffTail;
+      uint16_t tail = __atomic_load_n(&sniffTail, __ATOMIC_RELAXED);
       uint8_t mosiVal = sniffBuf[tail].mosi;
       uint8_t misoVal = sniffBuf[tail].miso;
-      uint8_t type = sniffBuf[tail].type;
-      sniffTail = (tail + 1) & (SPI_SNIFF_BUF_SIZE - 1);
+      SpiEventType type = sniffBuf[tail].type;
+      __atomic_store_n(&sniffTail, (uint16_t)((tail + 1) & (SPI_SNIFF_BUF_SIZE - 1)), __ATOMIC_RELEASE);
 
-      if (type == 1) {
+      if (type == SpiEventType::start) {
         Serial.println(F("[START]"));
-      } else if (type == 2) {
+      } else if (type == SpiEventType::stop) {
         Serial.println(F("[STOP]"));
       } else {
         Serial.print(F("MOSI: 0x"));
@@ -362,8 +381,8 @@ static void cmdSniff() {
     }
   }
 
-  detachInterrupt(digitalPinToInterrupt(currentSck));
-  detachInterrupt(digitalPinToInterrupt(currentCs));
+  detachInterrupt(sckIrq);
+  detachInterrupt(csIrq);
   noInterrupts();
   uint32_t dropped = sniffDropped;
   interrupts();
@@ -374,17 +393,15 @@ static void cmdSniff() {
   PlatformHal::spiBegin(currentSck, currentMiso, currentMosi, currentCs);
 }
 
-static bool flashConfirm(const char* prompt) {
-  Serial.print(prompt);
-  Serial.print(F(" (y/n): "));
-  CommandLine::flushSerialInput();
-  while (true) {
-    while (!Serial.available()) { delay(10); }
-    char c = Serial.read();
-    if (c == 'y' || c == 'Y') { Serial.println('y'); return true; }
-    if (c == 'n' || c == 'N' || c == 'e' || c == 'E') { Serial.println(c); return false; }
-  }
-}
+static constexpr uint8_t kFlashCmdWren   = 0x06;
+static constexpr uint8_t kFlashCmdRdsr1  = 0x05;
+static constexpr uint8_t kFlashCmdRdsr2  = 0x35;
+static constexpr uint8_t kFlashCmdRead   = 0x03;
+static constexpr uint8_t kFlashCmdPp     = 0x02;
+static constexpr uint8_t kFlashCmdErase4k = 0x20;
+static constexpr uint8_t kFlashCmdJedec  = 0x9F;
+static constexpr uint32_t kFlashPageSize = 256U;
+static constexpr uint32_t kFlashMaxAddr  = 0x1000000U;
 
 static uint8_t flashReadStatus(uint8_t cmd) {
   SPI.beginTransaction(getSpiSettings());
@@ -400,7 +417,7 @@ static uint8_t flashReadStatus(uint8_t cmd) {
 static bool flashWaitReady(uint32_t timeoutMs) {
   unsigned long start = millis();
   while (millis() - start < timeoutMs) {
-    if ((flashReadStatus(0x05) & 0x01) == 0) return true;
+    if ((flashReadStatus(kFlashCmdRdsr1) & 0x01) == 0) return true;
     delay(1);
   }
   Serial.println(F("Error: flash BUSY timeout."));
@@ -411,7 +428,7 @@ static void flashWriteEnable() {
   SPI.beginTransaction(getSpiSettings());
   pinMode(currentCs, OUTPUT);
   digitalWrite(currentCs, LOW);
-  SPI.transfer(0x06);
+  SPI.transfer(kFlashCmdWren);
   digitalWrite(currentCs, HIGH);
   SPI.endTransaction();
 }
@@ -433,7 +450,7 @@ static void flashCmdId() {
   SPI.beginTransaction(getSpiSettings());
   pinMode(currentCs, OUTPUT);
   digitalWrite(currentCs, LOW);
-  SPI.transfer(0x9F);
+  SPI.transfer(kFlashCmdJedec);
   uint8_t mfr = SPI.transfer(0x00);
   uint8_t type = SPI.transfer(0x00);
   uint8_t cap = SPI.transfer(0x00);
@@ -462,8 +479,8 @@ static void flashCmdId() {
 }
 
 static void flashCmdStatus() {
-  uint8_t sr1 = flashReadStatus(0x05);
-  uint8_t sr2 = flashReadStatus(0x35);
+  uint8_t sr1 = flashReadStatus(kFlashCmdRdsr1);
+  uint8_t sr2 = flashReadStatus(kFlashCmdRdsr2);
   Serial.print(F("SR1=0x"));
   printHexByte(sr1);
   Serial.print(F(" (BUSY="));
@@ -483,12 +500,16 @@ static void flashCmdRead() {
   Serial.print(F("Length (1-256): "));
   int len = CommandLine::readInt(1, 256);
   if (len == -1) return;
+  if ((uint32_t)addr + (uint32_t)len > kFlashMaxAddr) {
+    Serial.println(F("Error: address + length exceeds 24-bit flash space (0xFFFFFF)."));
+    return;
+  }
 
   static uint8_t buf[256];
   SPI.beginTransaction(getSpiSettings());
   pinMode(currentCs, OUTPUT);
   digitalWrite(currentCs, LOW);
-  SPI.transfer(0x03);
+  SPI.transfer(kFlashCmdRead);
   SPI.transfer((addr >> 16) & 0xFF);
   SPI.transfer((addr >> 8) & 0xFF);
   SPI.transfer(addr & 0xFF);
@@ -531,38 +552,51 @@ static void flashCmdWrite() {
   int invalid = 0;
   int count = parseHexBytes(line, data, sizeof(data), invalid);
   if (count == 0) { Serial.println(F("No valid bytes.")); return; }
-  if (!flashConfirm("Program flash bytes (must be pre-erased)?")) return;
-
-  flashWriteEnable();
-  SPI.beginTransaction(getSpiSettings());
-  pinMode(currentCs, OUTPUT);
-  digitalWrite(currentCs, LOW);
-  SPI.transfer(0x02);
-  SPI.transfer((addr >> 16) & 0xFF);
-  SPI.transfer((addr >> 8) & 0xFF);
-  SPI.transfer(addr & 0xFF);
-  for (int i = 0; i < count; i++) SPI.transfer(data[i]);
-  digitalWrite(currentCs, HIGH);
-  SPI.endTransaction();
-
-  if (flashWaitReady(2000)) {
-    Serial.print(F("Programmed "));
-    Serial.print(count);
-    Serial.println(F(" byte(s)."));
+  if ((uint32_t)addr + (uint32_t)count > kFlashMaxAddr) {
+    Serial.println(F("Error: address + length exceeds 24-bit flash space (0xFFFFFF)."));
+    return;
   }
+  if (!CommandLine::confirm("Program flash bytes (must be pre-erased)?")) return;
+
+  int offset = 0;
+  while (offset < count) {
+    uint32_t cur = (uint32_t)addr + (uint32_t)offset;
+    uint32_t pageRem = kFlashPageSize - (cur & (kFlashPageSize - 1));
+    int chunk = count - offset;
+    if ((uint32_t)chunk > pageRem) chunk = (int)pageRem;
+
+    flashWriteEnable();
+    SPI.beginTransaction(getSpiSettings());
+    pinMode(currentCs, OUTPUT);
+    digitalWrite(currentCs, LOW);
+    SPI.transfer(kFlashCmdPp);
+    SPI.transfer((cur >> 16) & 0xFF);
+    SPI.transfer((cur >> 8) & 0xFF);
+    SPI.transfer(cur & 0xFF);
+    for (int i = 0; i < chunk; i++) SPI.transfer(data[offset + i]);
+    digitalWrite(currentCs, HIGH);
+    SPI.endTransaction();
+
+    if (!flashWaitReady(2000)) return;
+    offset += chunk;
+  }
+
+  Serial.print(F("Programmed "));
+  Serial.print(count);
+  Serial.println(F(" byte(s)."));
 }
 
 static void flashCmdErase() {
   Serial.print(F("24-bit sector address (4 KB aligned hex): "));
   int addr = CommandLine::readHexRange(0xFFFFFF, "Enter hex (0x000000-0xFFFFFF): ");
   if (addr == -1) return;
-  if (!flashConfirm("Erase 4 KB sector?")) return;
+  if (!CommandLine::confirm("Erase 4 KB sector?")) return;
 
   flashWriteEnable();
   SPI.beginTransaction(getSpiSettings());
   pinMode(currentCs, OUTPUT);
   digitalWrite(currentCs, LOW);
-  SPI.transfer(0x20);
+  SPI.transfer(kFlashCmdErase4k);
   SPI.transfer((addr >> 16) & 0xFF);
   SPI.transfer((addr >> 8) & 0xFF);
   SPI.transfer(addr & 0xFF);

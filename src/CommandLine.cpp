@@ -13,7 +13,7 @@ String CommandLine::currentShell = "";
 
 static String inputBuffer;
 static unsigned long inputStartTime = 0;
-static const size_t MAX_INPUT_LEN = 256;
+static constexpr size_t MAX_INPUT_LEN = 256;
 
 void CommandLine::printHexByte(uint8_t b) {
   if (b < 0x10) Serial.print('0');
@@ -116,6 +116,18 @@ bool CommandLine::isAbortCommand(const String& s) {
   return t == "exit" || t == "cancel" || t == "abort";
 }
 
+bool CommandLine::confirm(const char* prompt) {
+  Serial.print(prompt);
+  Serial.print(F(" (y/n): "));
+  flushSerialInput();
+  while (true) {
+    while (!Serial.available()) { delay(10); }
+    char c = Serial.read();
+    if (c == 'y' || c == 'Y') { Serial.println('y'); return true; }
+    if (c == 'n' || c == 'N' || c == 'e' || c == 'E') { Serial.println(c); return false; }
+  }
+}
+
 int CommandLine::readInt(int minVal, int maxVal) {
   while (true) {
     String line = readInput();
@@ -166,7 +178,7 @@ static void printGlobalHelp() {
   Serial.println(F("║ logic        ║ Triggered logic capture       ║"));
   Serial.println(F("║ sys          ║ System info & config tools    ║"));
   Serial.println(F("╚══════════════╩═══════════════════════════════╝"));
-  Serial.println(F("Type: mode <name>  (e.g. mode dio)"));
+  Serial.println(F("Type: mode <name>  (e.g. mode dio)  |  Global: hiz"));
 }
 
 static bool isValidMode(const String& name) {
@@ -218,6 +230,8 @@ static void dispatchCommand(const String& cmd) {
         Serial.println(F(". Valid modes: uart, i2c, spi, dio, adc, logic, sys"));
       }
     }
+  } else if (command == "hiz") {
+    DioMode::hizAll();
   } else if (CommandLine::currentMode == "sys" && command == "config" && args.equalsIgnoreCase("reset")) {
     SysMode::handle("config reset");
   } else if (!dispatchToMode(CommandLine::currentMode, command)) {

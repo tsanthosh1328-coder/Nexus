@@ -3,27 +3,30 @@
 #include "../CommandLine.h"
 #include "../Platform/PlatformHal.h"
 
-static const int MAX_CHANNELS = 4;
-static const int MAX_SAMPLES = 1024;
+static constexpr int MAX_CHANNELS = 4;
+static constexpr int MAX_SAMPLES = 1024;
+static constexpr uint64_t MAX_IRQ_MASK_US = 10000ULL;
+
+enum class TriggerMode : uint8_t { none, rising, falling, high, low };
 
 static int channelPins[MAX_CHANNELS] = {PIN_DIO_DEFAULT, 0, 0, 0};
 static int channelCount = 1;
 static int sampleCount = 256;
 static uint32_t sampleIntervalUs = 100; // 10 kHz default
 static int triggerChannel = 0;
-static int triggerMode = 0; // 0=NONE, 1=RISING, 2=FALLING, 3=HIGH, 4=LOW
+static TriggerMode triggerMode = TriggerMode::none;
 static int triggerTimeoutMs = 5000;
 
 static uint8_t captureBuf[MAX_SAMPLES];
 static int capturedCount = 0;
 static uint32_t capturedElapsedUs = 0;
 
-static const char* triggerLabel(int mode) {
+static const char* triggerLabel(TriggerMode mode) {
   switch (mode) {
-    case 1: return "RISING";
-    case 2: return "FALLING";
-    case 3: return "HIGH";
-    case 4: return "LOW";
+    case TriggerMode::rising: return "RISING";
+    case TriggerMode::falling: return "FALLING";
+    case TriggerMode::high: return "HIGH";
+    case TriggerMode::low: return "LOW";
     default: return "NONE";
   }
 }
@@ -35,6 +38,7 @@ static void printLogicHelp() {
   Serial.println(F("║ config       ║ Channels, rate, samples, trig ║"));
   Serial.println(F("║ status       ║ Show current capture config   ║"));
   Serial.println(F("║ capture      ║ Wait for trigger & capture    ║"));
+  Serial.println(F("║ stats        ║ Edges, duty, freq, pulse min  ║"));
   Serial.println(F("║ dump         ║ Print ASCII waveform          ║"));
   Serial.println(F("║ csv          ║ Export capture as CSV         ║"));
   Serial.println(F("╚══════════════╩═══════════════════════════════╝"));
@@ -61,7 +65,7 @@ static void cmdStatus() {
   Serial.println(F(" Hz)"));
   Serial.print(F("Trigger: "));
   Serial.print(triggerLabel(triggerMode));
-  if (triggerMode != 0) {
+  if (triggerMode != TriggerMode::none) {
     Serial.print(F(" on CH"));
     Serial.print(triggerChannel);
     Serial.print(F(" ("));
@@ -105,12 +109,12 @@ static void cmdConfig() {
   trig.trim();
   trig.toUpperCase();
 
-  int mode = 0;
-  if (trig == "NONE" || trig == "N") mode = 0;
-  else if (trig == "RISING" || trig == "R") mode = 1;
-  else if (trig == "FALLING" || trig == "F") mode = 2;
-  else if (trig == "HIGH" || trig == "H") mode = 3;
-  else if (trig == "LOW" || trig == "L") mode = 4;
+  TriggerMode mode = TriggerMode::none;
+  if (trig == "NONE" || trig == "N") mode = TriggerMode::none;
+  else if (trig == "RISING" || trig == "R") mode = TriggerMode::rising;
+  else if (trig == "FALLING" || trig == "F") mode = TriggerMode::falling;
+  else if (trig == "HIGH" || trig == "H") mode = TriggerMode::high;
+  else if (trig == "LOW" || trig == "L") mode = TriggerMode::low;
   else {
     Serial.println(F("Invalid trigger."));
     return;
@@ -118,7 +122,7 @@ static void cmdConfig() {
 
   int tCh = 0;
   int tMs = triggerTimeoutMs;
-  if (mode != 0) {
+  if (mode != TriggerMode::none) {
     if (n > 1) {
       Serial.print(F("Trigger channel (0-"));
       Serial.print(n - 1);
@@ -143,7 +147,7 @@ static void cmdConfig() {
 }
 
 static bool waitForTrigger() {
-  if (triggerMode == 0) return true;
+  if (triggerMode == TriggerMode::none) return true;
 
   int tPin = channelPins[triggerChannel];
   int prev = PlatformHal::fastDigitalRead(tPin);
@@ -162,10 +166,10 @@ static bool waitForTrigger() {
       return false;
     }
     int cur = PlatformHal::fastDigitalRead(tPin);
-    if ((triggerMode == 1 && prev == 0 && cur == 1) ||
-        (triggerMode == 2 && prev == 1 && cur == 0) ||
-        (triggerMode == 3 && cur == 1) ||
-        (triggerMode == 4 && cur == 0)) {
+    if ((triggerMode == TriggerMode::rising && prev == 0 && cur == 1) ||
+        (triggerMode == TriggerMode::falling && prev == 1 && cur == 0) ||
+        (triggerMode == TriggerMode::high && cur == 1) ||
+        (triggerMode == TriggerMode::low && cur == 0)) {
       return true;
     }
     prev = cur;
@@ -181,11 +185,12 @@ static void cmdCapture() {
   }
   if (!waitForTrigger()) return;
 
-  uint32_t interval = sampleIntervalUs;
-  uint32_t t0 = micros();
+  const uint32_t interval = sampleIntervalUs;
+  const bool maskIrq = ((uint64_t)sampleCount * interval) <= MAX_IRQ_MASK_US;
+  const uint32_t t0 = micros();
   uint32_t nextTick = t0;
 
-  noInterrupts();
+  if (maskIrq) noInterrupts();
   for (int i = 0; i < sampleCount; i++) {
     uint8_t val = 0;
     for (int ch = 0; ch < channelCount; ch++) {
@@ -196,11 +201,26 @@ static void cmdCapture() {
     captureBuf[i] = val;
     nextTick += interval;
     while ((int32_t)(micros() - nextTick) < 0) {
-      // busy-wait for crisp sample spacing
+      if (!maskIrq) {
+        if (Serial.available()) {
+          // allow early abort of long captures
+          Serial.read();
+          capturedCount = i + 1;
+          capturedElapsedUs = micros() - t0;
+          Serial.print(F("Capture stopped early at "));
+          Serial.print(capturedCount);
+          Serial.println(F(" sample(s)."));
+          return;
+        }
+        // Yield & feed task watchdog when waiting >2 ms between samples
+        if ((int32_t)(nextTick - micros()) > 2000) {
+          delay(1);
+        }
+      }
     }
   }
-  uint32_t t1 = micros();
-  interrupts();
+  const uint32_t t1 = micros();
+  if (maskIrq) interrupts();
 
   capturedCount = sampleCount;
   capturedElapsedUs = t1 - t0;
@@ -215,7 +235,76 @@ static void cmdCapture() {
   } else {
     Serial.print(0);
   }
-  Serial.println(F(" Hz). Use 'dump' or 'csv'."));
+  Serial.println(F(" Hz). Use 'dump', 'stats', or 'csv'."));
+}
+
+static void cmdStats() {
+  if (capturedCount == 0) {
+    Serial.println(F("No capture data. Run 'capture' first."));
+    return;
+  }
+  uint32_t stepUs = capturedCount > 1 ? (capturedElapsedUs / (uint32_t)capturedCount) : sampleIntervalUs;
+  for (int ch = 0; ch < channelCount; ch++) {
+    int highCount = 0;
+    int rising = 0;
+    int falling = 0;
+    int prev = (captureBuf[0] >> ch) & 1;
+    int runLen = 1;
+    int minHigh = capturedCount + 1;
+    int minLow = capturedCount + 1;
+
+    if (prev) highCount++;
+    for (int i = 1; i < capturedCount; i++) {
+      int cur = (captureBuf[i] >> ch) & 1;
+      if (cur) highCount++;
+      if (cur == prev) {
+        runLen++;
+      } else {
+        if (prev) {
+          falling++;
+          if (runLen < minHigh) minHigh = runLen;
+        } else {
+          rising++;
+          if (runLen < minLow) minLow = runLen;
+        }
+        prev = cur;
+        runLen = 1;
+      }
+    }
+    if (prev) {
+      if (runLen < minHigh) minHigh = runLen;
+    } else {
+      if (runLen < minLow) minLow = runLen;
+    }
+
+    uint32_t dutyPct = ((uint32_t)highCount * 100U) / (uint32_t)capturedCount;
+    Serial.print(F("CH"));
+    Serial.print(ch);
+    Serial.print(F(" ("));
+    Serial.print(PlatformHal::pinName(channelPins[ch]));
+    Serial.print(F("): duty="));
+    Serial.print(dutyPct);
+    Serial.print(F("%, rise="));
+    Serial.print(rising);
+    Serial.print(F(", fall="));
+    Serial.print(falling);
+    if (rising > 0 && capturedElapsedUs > 0) {
+      Serial.print(F(", ~freq="));
+      Serial.print((uint32_t)((uint64_t)rising * 1000000ULL / capturedElapsedUs));
+      Serial.print(F(" Hz"));
+    }
+    if (minHigh <= capturedCount) {
+      Serial.print(F(", minH="));
+      Serial.print((uint32_t)minHigh * stepUs);
+      Serial.print(F("us"));
+    }
+    if (minLow <= capturedCount) {
+      Serial.print(F(", minL="));
+      Serial.print((uint32_t)minLow * stepUs);
+      Serial.print(F("us"));
+    }
+    Serial.println();
+  }
 }
 
 static void cmdDump() {
@@ -279,6 +368,8 @@ void LogicMode::handle(const String& cmd) {
     cmdStatus();
   } else if (command == "capture") {
     cmdCapture();
+  } else if (command == "stats") {
+    cmdStats();
   } else if (command == "dump") {
     cmdDump();
   } else if (command == "csv") {
